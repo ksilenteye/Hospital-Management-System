@@ -1,0 +1,29 @@
+2026-12-05 17:36:51.999 Uncaught app exception
+Traceback (most recent call last):
+  File "C:\Users\Hp\Desktop\hospital-management-system\.venv\Lib\site-packages\streamlit\runtime\scriptrunner\exec_code.py", line 88, in exec_func_with_error_handling
+    result = func()
+             ^^^^^^
+  File "C:\Users\Hp\Desktop\hospital-management-system\.venv\Lib\site-packages\streamlit\runtime\scriptrunner\script_runner.py", line 579, in code_to_exec
+    exec(code, module.__dict__)
+  File "C:\Users\Hp\Desktop\hospital-management-system\HMS_mark2\app.py", line 65, in <module>
+    main()
+  File "C:\Users\Hp\Desktop\hospital-management-system\HMS_mark2\app.py", line 51, in main
+    render_doctor(session, user, settings)
+  File "C:\Users\Hp\Desktop\hospital-management-system\HMS_mark2\hms\ui\doctor.py", line 127, in render_doctor
+    _doctor_appointments(session, user)
+  File "C:\Users\Hp\Desktop\hospital-management-system\HMS_mark2\hms\ui\doctor.py", line 225, in _doctor_appointments
+    _encounter_documents(session, user, appointment)
+  File "C:\Users\Hp\Desktop\hospital-management-system\HMS_mark2\hms\ui\doctor.py", line 535, in _encounter_documents
+    with st.expander(f"Draft version history · report #{draft.id}"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Hp\Desktop\hospital-management-system\.venv\Lib\site-packages\streamlit\runtime\metrics_util.py", line 410, in wrapped_func
+    result = non_optional_func(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Hp\Desktop\hospital-management-system\.venv\Lib\site-packages\streamlit\elements\layouts.py", line 565, in expander
+    return self.dg._block(block_proto=block_proto)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Hp\Desktop\hospital-management-system\.venv\Lib\site-packages\streamlit\delta_generator.py", line 514, in _block
+    _check_nested_element_violation(self, block_type, ancestor_block_types)
+  File "C:\Users\Hp\Desktop\hospital-management-system\.venv\Lib\site-packages\streamlit\delta_generator.py", line 594, in _check_nested_element_violation
+    raise StreamlitAPIException(
+streamlit.errors.StreamlitAPIException: Expanders may not be nested inside other expanders.

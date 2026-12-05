@@ -1,0 +1,15 @@
+# Keep secrets, local health records, generated files, and notebook outputs out of the graph.
+.env*
+data/
+uploads/
+__pycache__/
+**/__pycache__/
+.venv/
+**/.venv/
+graphify-out/
+.codex/
+Models_CodeFile/
+hms_streamlit*.log
+*.db
+*.sqlite
+*.sqlite3
