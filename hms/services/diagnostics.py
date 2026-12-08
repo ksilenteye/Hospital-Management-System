@@ -154,6 +154,17 @@ def save_result(
         if service.service_type != "imaging" or not image_filename:
             raise ValidationError("Image files can only be uploaded for an imaging booking.")
         _validate_image(image_bytes)
+        service_label = f"{service.code} {service.name}".lower()
+        if "brain" in service_label or "mri" in service_label:
+            from hms.ml.inference import assess_brain_mri_image
+            accepted, message = assess_brain_mri_image(image_bytes)
+            if not accepted:
+                raise ValidationError(message)
+        elif any(term in service_label for term in ("lung", "chest", "x-ray", "xray")):
+            from hms.ml.inference import assess_lung_xray_image
+            accepted, message = assess_lung_xray_image(image_bytes)
+            if not accepted:
+                raise ValidationError(message)
         image_path, _, _ = store_file(settings, booking.patient_id, image_filename, image_bytes)
         result_type = "image"
     elif readings is not None:
@@ -367,7 +378,9 @@ def set_model_active(session: Session, admin: User, model_id: int, active: bool,
         except Exception:
             model.active = False
             raise
-        model.availability_note = "Artifact loaded and output schema checked; clinical validity is not established."
+        prior_note = model.availability_note or ""
+        status_note = "Artifact loaded and output schema checked; clinical validity is not established."
+        model.availability_note = f"{prior_note} {status_note}".strip()
     else:
         model.active = False
         model.availability_note = "Disabled by administrator."

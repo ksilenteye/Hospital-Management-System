@@ -40,8 +40,14 @@ def list_prescriptions_for_assigned_patients(session: Session, nurse: User) -> l
     prescriptions = list(session.scalars(select(Prescription).where(
         Prescription.patient_id.in_(patient_ids), Prescription.status == "finalized"
     ).order_by(Prescription.finalized_at.desc())))
+    superseded_ids = set(session.scalars(select(Prescription.amendment_of_id).where(
+        Prescription.patient_id.in_(patient_ids), Prescription.status == "finalized",
+        Prescription.amendment_of_id.is_not(None),
+    )))
     result = []
     for prescription in prescriptions:
+        if prescription.id in superseded_ids:
+            continue
         version = session.scalar(select(PrescriptionVersion).where(
             PrescriptionVersion.prescription_id == prescription.id,
             PrescriptionVersion.state == "finalized",

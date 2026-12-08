@@ -356,16 +356,27 @@ def review_correction(session: Session, user: User, request_id: int, accept: boo
     req.reviewed_at = datetime.utcnow()
     if accept:
         latest = current_version(session, doctor_user, obs.id)
+        type_code = obs.type.code
+        canonical_value, canonical_unit, formula = convert_to_canonical_unit(
+            type_code, req.proposed_numeric, req.proposed_unit or (latest.unit if latest else None)
+        )
+        payload = req.proposed_payload if req.proposed_payload is not None else (latest.payload if latest else None)
+        _validate_payload(type_code, canonical_value, payload, canonical_unit)
+        is_critical, critical_reason = check_critical_observation(type_code, canonical_value, payload)
+        previous_critical = obs.is_critical
         next_no = (latest.version_no if latest else 0) + 1
         version = ObservationVersion(
             observation_id=obs.id,
             version_no=next_no,
-            value_numeric=req.proposed_numeric,
+            value_numeric=canonical_value,
             value_text=req.proposed_text,
-            unit=req.proposed_unit or (latest.unit if latest else None),
-            payload=req.proposed_payload if req.proposed_payload is not None else (latest.payload if latest else None),
+            unit=canonical_unit,
+            payload=payload,
             author_user_id=req.requested_by,
             reason=req.reason,
+            original_value_numeric=req.proposed_numeric,
+            original_unit=req.proposed_unit,
+            conversion_formula=formula,
         )
         session.add(version)
         session.flush()
@@ -374,6 +385,17 @@ def review_correction(session: Session, user: User, request_id: int, accept: boo
         obs.review_status = ReviewStatus.CLINICALLY_REVIEWED
         obs.reviewed_by = doctor_user.id
         obs.reviewed_at = datetime.utcnow()
+        obs.is_critical = is_critical
+        if is_critical and not previous_critical:
+            trigger_critical_escalation(session, obs, critical_reason or "Critical corrected measurement")
+        elif previous_critical and not is_critical:
+            for event in session.scalars(select(CriticalEscalationEvent).where(
+                CriticalEscalationEvent.observation_id == obs.id,
+                CriticalEscalationEvent.status == EscalationStatus.PENDING,
+            )):
+                event.status = EscalationStatus.ACKNOWLEDGED
+                event.acknowledged_at = datetime.utcnow()
+                event.notes = (event.notes or "") + " [closed after doctor-approved correction]"
     else:
         req.status = CorrectionStatus.REJECTED
         obs.review_status = ReviewStatus.SUBMITTED

@@ -13,9 +13,9 @@ from hms.errors import PermissionDenied, ValidationError
 from hms.models import (
     AIAnalysis, AIDoctorReview, AIModelRegistry, AIPrediction,
     DiagnosticBooking, DiagnosticResult, DiagnosticResultVersion, DoctorPatientAccess,
-    User,
+    Patient, User,
 )
-from hms.services.auth import require_approved_doctor
+from hms.services.auth import require_approved_doctor, require_patient
 from hms.services.diagnostics import _doctor_for_result
 from hms.files import store_file
 from hms.ml import inference
@@ -37,22 +37,26 @@ def compatible_models(session: Session, service, result) -> list[AIModelRegistry
         if not result.image_path:
             return []
         if "brain" in label or "mri" in label:
-            keys = {"brain_tumor_vgg16"}
+            keys = {"brain_tumor_effnetb0"}
         elif any(word in label for word in ("chest", "lung", "x-ray", "xray")):
-            keys = {"lung_mobilenet", "lung_densenet201"}
+            keys = {"lung_resnet50", "lung_efficientnetv2_l"}
         else:
             return []
     elif service.service_type == "laboratory":
         label = f"{service.code} {service.name}".lower()
         if "diabet" not in label or not result.readings or "diabetes_features" not in result.readings:
             return []
-        keys = {"diabetes_random_forest"}
+        keys = {"diabetes_hist_gradient_boosting_default", "diabetes_f2_optimized"}
     else:
         return []
     rows = list(session.scalars(select(AIModelRegistry).where(
         AIModelRegistry.model_key.in_(keys), AIModelRegistry.active.is_(True))))
+    expected_type = "image" if service.service_type == "imaging" else "tabular"
     ready = []
     for model in rows:
+        if (model.input_type != expected_type or not model.preprocessing_version
+                or not model.class_labels):
+            continue
         available, _ = inference.model_artifact_status(model)
         if available:
             ready.append(model)
@@ -62,11 +66,11 @@ def compatible_models(session: Session, service, result) -> list[AIModelRegistry
 def candidate_models(session: Session, service) -> list[AIModelRegistry]:
     if service.service_type == "imaging":
         label = f"{service.code} {service.name}".lower()
-        keys = ({"brain_tumor_vgg16"} if ("brain" in label or "mri" in label)
-                else {"lung_mobilenet", "lung_densenet201"} if any(
+        keys = ({"brain_tumor_effnetb0"} if ("brain" in label or "mri" in label)
+                else {"lung_resnet50", "lung_efficientnetv2_l"} if any(
                     word in label for word in ("chest", "lung", "x-ray", "xray")) else set())
     elif service.service_type == "laboratory" and "diabet" in f"{service.code} {service.name}".lower():
-        keys = {"diabetes_random_forest"}
+        keys = {"diabetes_hist_gradient_boosting_default", "diabetes_f2_optimized"}
     else:
         keys = set()
     return list(session.scalars(select(AIModelRegistry).where(
@@ -115,6 +119,20 @@ def run_analysis(
     model = session.scalar(select(AIModelRegistry).where(AIModelRegistry.model_key == model_key))
     if not model or model not in compatible_models(session, service, result):
         raise PermissionDenied("This model is not available for the selected authorized result.")
+    if model.model_key == "brain_tumor_effnetb0":
+        from hms.services.diagnostics import read_result_image
+        from hms.ml.inference import assess_brain_mri_image
+        image_bytes = read_result_image(session, settings, user, result.id)
+        accepted, message = assess_brain_mri_image(image_bytes)
+        if not accepted:
+            raise ValidationError(message)
+    elif model.model_key in {"lung_resnet50", "lung_efficientnetv2_l"}:
+        from hms.services.diagnostics import read_result_image
+        from hms.ml.inference import assess_lung_xray_image
+        image_bytes = read_result_image(session, settings, user, result.id)
+        accepted, message = assess_lung_xray_image(image_bytes)
+        if not accepted:
+            raise ValidationError(message)
 
     duplicate = session.scalar(select(AIAnalysis.id).where(
         AIAnalysis.diagnostic_result_id == result.id,
@@ -130,7 +148,11 @@ def run_analysis(
         patient_id=booking.patient_id, diagnostic_result_id=result.id,
         result_version_id=version.id, doctor_id=doctor.id, model_id=model.id,
         status="running", input_metadata={"result_type": result.result_type,
-                                          "preprocessing_version": model.preprocessing_version},
+                                          "preprocessing_version": model.preprocessing_version,
+                                          "model_key": model.model_key,
+                                          "model_version": model.version,
+                                          "architecture": model.architecture,
+                                          "class_labels": list(model.class_labels)},
     )
     try:
         with session.begin_nested():
@@ -243,6 +265,20 @@ def doctor_analysis_history(session: Session, user: User) -> list[tuple[AIAnalys
         if prediction and model:
             visible.append((analysis, prediction, model, result))
     return visible
+
+
+def patient_visible_assessments(session: Session, user: User) -> list[tuple[AIDoctorReview, DiagnosticResult]]:
+    """Return only the doctor's finalized clinical assessment, never AI output."""
+    patient = require_patient(session, user)
+    rows = session.execute(
+        select(AIDoctorReview, DiagnosticResult)
+        .join(AIAnalysis, AIAnalysis.id == AIDoctorReview.analysis_id)
+        .join(DiagnosticResult, DiagnosticResult.id == AIAnalysis.diagnostic_result_id)
+        .where(AIAnalysis.patient_id == patient.id, AIAnalysis.status == "completed",
+               AIDoctorReview.review_status == "Reviewed")
+        .order_by(AIDoctorReview.reviewed_at.desc())
+    )
+    return list(rows)
 
 
 def save_doctor_review(session: Session, user: User, analysis_id: int, *,

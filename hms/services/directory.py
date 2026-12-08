@@ -233,13 +233,17 @@ def add_schedule(
     end_minute: int,
     slot_duration_minutes: int = 30,
 ) -> DoctorSchedule:
-    doctor = require_approved_doctor(session, user)
+    require_admin(user)
     wp = session.get(DoctorWorkplace, workplace_id)
-    if wp is None or wp.doctor_id != doctor.id:
-        raise PermissionDenied("Workplace does not belong to this doctor.")
+    doctor = session.get(Doctor, wp.doctor_id) if wp else None
+    if (wp is None or not wp.active or doctor is None or doctor.approval_status != ApprovalStatus.APPROVED):
+        raise ValidationError("Choose an approved doctor with an active workplace.")
     if (weekday < 0 or weekday > 6 or not (0 <= start_minute < end_minute <= 24 * 60)
             or slot_duration_minutes not in {10, 12, 15, 20, 30, 60}):
         raise ValidationError("Invalid schedule window.")
+    _ensure_no_cross_workplace_schedule_overlap(
+        session, doctor.id, workplace_id, weekday, start_minute, end_minute,
+    )
     row = DoctorSchedule(
         doctor_id=doctor.id,
         workplace_id=workplace_id,
@@ -259,6 +263,28 @@ class ScheduleWindow:
     start_minute: int
     end_minute: int
     slot_duration_minutes: int
+
+
+def _ensure_no_cross_workplace_schedule_overlap(
+    session: Session, doctor_id: int, workplace_id: int, weekday: int,
+    start_minute: int, end_minute: int,
+) -> None:
+    rows = session.scalars(select(DoctorSchedule).where(
+        DoctorSchedule.doctor_id == doctor_id,
+        DoctorSchedule.workplace_id != workplace_id,
+        DoctorSchedule.weekday == weekday,
+        DoctorSchedule.is_cancelled.is_(False),
+        DoctorSchedule.on_leave.is_(False),
+    ))
+    for row in rows:
+        other = session.get(DoctorWorkplace, row.workplace_id)
+        facility = session.get(HealthcareFacility, other.facility_id) if other and other.active else None
+        if (facility and facility.status == FacilityStatus.ACTIVE
+                and start_minute < row.end_minute and end_minute > row.start_minute):
+            raise ValidationError(
+                "Doctor working hours cannot overlap across active hospital workplaces. "
+                "Adjust the other workplace schedule first."
+            )
 
 
 def schedule_windows_for_date(
@@ -297,10 +323,11 @@ def set_schedule_exception(
     available: bool, start_minute: int | None = None, end_minute: int | None = None,
     slot_duration_minutes: int = 30, note: str = "",
 ) -> DoctorScheduleException:
-    doctor = require_approved_doctor(session, user)
+    require_admin(user)
     workplace = session.get(DoctorWorkplace, workplace_id)
-    if workplace is None or workplace.doctor_id != doctor.id:
-        raise PermissionDenied("Workplace does not belong to this doctor.")
+    doctor = session.get(Doctor, workplace.doctor_id) if workplace else None
+    if workplace is None or not workplace.active or doctor is None:
+        raise ValidationError("Choose an active doctor workplace.")
     if schedule_date < date.today():
         raise ValidationError("Past dates cannot be changed in the schedule calendar.")
     if available and (
@@ -308,6 +335,18 @@ def set_schedule_exception(
         or slot_duration_minutes not in {10, 12, 15, 20, 30, 60}
     ):
         raise ValidationError("Choose valid hours and a slot duration that fits the working block.")
+    if available:
+        for other in session.scalars(select(DoctorWorkplace).where(
+            DoctorWorkplace.doctor_id == doctor.id,
+            DoctorWorkplace.id != workplace_id,
+            DoctorWorkplace.active.is_(True),
+        )):
+            for window in schedule_windows_for_date(session, doctor.id, other.id, schedule_date):
+                if start_minute < window.end_minute and end_minute > window.start_minute:
+                    raise ValidationError(
+                        "Doctor working hours cannot overlap across active hospital workplaces. "
+                        "Adjust the other workplace schedule first."
+                    )
     if not available:
         start_minute = end_minute = None
     day_start = datetime.combine(schedule_date, time.min)
@@ -348,15 +387,20 @@ def replace_weekly_schedules(
     session: Session, user: User, workplace_id: int, weekdays: list[int],
     start_minute: int, end_minute: int, slot_duration_minutes: int = 30,
 ) -> list[DoctorSchedule]:
-    doctor = require_approved_doctor(session, user)
+    require_admin(user)
     workplace = session.get(DoctorWorkplace, workplace_id)
+    doctor = session.get(Doctor, workplace.doctor_id) if workplace else None
     weekdays = sorted(set(weekdays))
-    if workplace is None or workplace.doctor_id != doctor.id:
-        raise PermissionDenied("Workplace does not belong to this doctor.")
+    if workplace is None or not workplace.active or doctor is None:
+        raise ValidationError("Choose an active doctor workplace.")
     if (not weekdays or any(day < 0 or day > 6 for day in weekdays)
             or not (0 <= start_minute < end_minute <= 24 * 60)
             or slot_duration_minutes not in {10, 12, 15, 20, 30, 60}):
         raise ValidationError("Choose weekdays and a valid schedule window.")
+    for weekday in weekdays:
+        _ensure_no_cross_workplace_schedule_overlap(
+            session, doctor.id, workplace_id, weekday, start_minute, end_minute,
+        )
     for row in session.scalars(select(DoctorSchedule).where(
         DoctorSchedule.doctor_id == doctor.id,
         DoctorSchedule.workplace_id == workplace_id,
@@ -376,10 +420,17 @@ def replace_weekly_schedules(
 
 
 def set_schedule_flags(session: Session, user: User, schedule_id: int, *, cancelled: bool | None = None, on_leave: bool | None = None):
-    doctor = require_approved_doctor(session, user)
+    require_admin(user)
     row = session.get(DoctorSchedule, schedule_id)
-    if row is None or row.doctor_id != doctor.id:
+    if row is None:
         raise PermissionDenied("Schedule not found.")
+    will_be_active = (cancelled is False if cancelled is not None else not row.is_cancelled)
+    will_be_working = (on_leave is False if on_leave is not None else not row.on_leave)
+    if will_be_active and will_be_working:
+        _ensure_no_cross_workplace_schedule_overlap(
+            session, row.doctor_id, row.workplace_id, row.weekday,
+            row.start_minute, row.end_minute,
+        )
     if cancelled is not None:
         row.is_cancelled = cancelled
     if on_leave is not None:
@@ -389,10 +440,11 @@ def set_schedule_flags(session: Session, user: User, schedule_id: int, *, cancel
 
 
 def set_manual_availability(session: Session, user: User, workplace_id: int, available: bool) -> DoctorAvailability:
-    doctor = require_approved_doctor(session, user)
+    require_admin(user)
     wp = session.get(DoctorWorkplace, workplace_id)
-    if wp is None or wp.doctor_id != doctor.id:
-        raise PermissionDenied("Workplace not found.")
+    doctor = session.get(Doctor, wp.doctor_id) if wp else None
+    if wp is None or doctor is None:
+        raise ValidationError("Workplace not found.")
     row = session.scalar(
         select(DoctorAvailability).where(
             DoctorAvailability.doctor_id == doctor.id, DoctorAvailability.workplace_id == workplace_id

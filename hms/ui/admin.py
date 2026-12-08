@@ -357,6 +357,15 @@ def _doctor_scheduling(session, admin):
         wp_opts=[wp for wp in active_workplaces if wp.doctor_id==d.id]
         if wp_opts:
             wp=st.selectbox("Assigned hospital",wp_opts,format_func=lambda x:x.facility.name,key="mgmt_sched_workplace")
+            cancelled_schedules=list(session.scalars(select(DoctorSchedule).where(
+                DoctorSchedule.doctor_id==d.id, DoctorSchedule.workplace_id==wp.id,
+                DoctorSchedule.is_cancelled.is_(True)).order_by(DoctorSchedule.weekday,DoctorSchedule.start_minute)))
+            if cancelled_schedules:
+                with st.expander("Cancelled schedule history"):
+                    weekday_names=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
+                    for item in cancelled_schedules:
+                        end_label="24:00" if item.end_minute==1440 else f"{item.end_minute//60:02d}:{item.end_minute%60:02d}"
+                        st.caption(f"{weekday_names[item.weekday]} · {item.start_minute//60:02d}:{item.start_minute%60:02d}–{end_label} · cancelled")
             with st.form(f"doctor_minimum_{d.id}"):
                 minimum=st.number_input("Minimum appointments per hour",min_value=1,max_value=6,value=max(1,min(6,d.minimum_appointments_per_hour)))
                 if st.form_submit_button("Save management minimum"):
@@ -942,7 +951,15 @@ def _diagnostics(session, admin, settings):
                 readings = None
                 result_text = None
                 if service.service_type == "imaging":
-                    image_file = st.file_uploader("Upload diagnostic image", type=["png", "jpg", "jpeg", "tif", "tiff", "webp"],
+                    is_brain_mri = "brain" in f"{service.code} {service.name}".lower() or "mri" in f"{service.code} {service.name}".lower()
+                    is_lung_xray = any(term in f"{service.code} {service.name}".lower() for term in ("lung", "chest", "x-ray", "xray"))
+                    if is_brain_mri:
+                        st.caption("Brain MRI analyzer accepts PNG/JPEG scan images only. A basic screen blocks obvious color photos or non-scan layouts; it cannot reliably identify every image modality.")
+                    elif is_lung_xray:
+                        st.caption("Lung X-ray analyzer accepts PNG/JPEG scan images only. A basic screen blocks obvious color photos or unsuitable images; it cannot reliably identify every image modality.")
+                    image_types = ["png", "jpg", "jpeg"] if (is_brain_mri or is_lung_xray) else ["png", "jpg", "jpeg", "tif", "tiff", "webp"]
+                    image_prompt = "Upload brain MRI scan image" if is_brain_mri else "Upload chest X-ray image" if is_lung_xray else "Upload diagnostic image"
+                    image_file = st.file_uploader(image_prompt, type=image_types,
                                                   key=f"diag_image_{booking.id}")
                     result_text = st.text_area("Optional technical note", key=f"diag_image_note_{booking.id}")
                 elif "diabet" in f"{service.code} {service.name}".lower():
@@ -957,14 +974,14 @@ def _diagnostics(session, admin, settings):
                         person_age = max(0, test_date.year - dob.year - ((test_date.month, test_date.day) < (dob.month, dob.day)))
                     age = st.number_input("Age in years", min_value=0, max_value=120, value=int(person_age or 0), key=f"diag_age_{booking.id}")
                     sex_value = (patient.sex or "").strip().title() if patient else ""
-                    gender_options = ["Not recorded", "Female", "Male"]
+                    gender_options = ["Not recorded", "Female", "Male", "Other"]
                     gender_index = gender_options.index(sex_value) if sex_value in gender_options else 0
                     gender = st.selectbox("Gender (training categories)", gender_options, index=gender_index, key=f"diag_gender_{booking.id}")
                     bmi = st.number_input("BMI", min_value=0.0, max_value=150.0, value=0.0, key=f"diag_bmi_{booking.id}")
                     htn = st.selectbox("Hypertension (verified)", ["Not recorded", "No", "Yes"], key=f"diag_htn_{booking.id}")
                     heart = st.selectbox("Heart disease (verified)", ["Not recorded", "No", "Yes"], key=f"diag_hd_{booking.id}")
                     smoking = st.selectbox("Smoking history (training categories)",
-                        ["Not recorded", "current", "non-smoker", "past_smoker"], key=f"diag_smoking_{booking.id}")
+                        ["Not recorded", "former", "ever", "not current", "current", "never", "No Info"], key=f"diag_smoking_{booking.id}")
                     result_text = st.text_area("Optional technical note", key=f"diag_lab_note_{booking.id}")
                     blood_canonical = glucose * (18.0182 if glucose_unit == "mmol/L" else 1.0)
                     readings = {

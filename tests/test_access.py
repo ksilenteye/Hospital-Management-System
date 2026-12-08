@@ -100,6 +100,25 @@ def test_relationship_revokes_grants_and_uploaders_have_no_implicit_access(ctx):
                                                  observation_id=observation.id, duration="30 days")
     history_grant = grant_clinical_entry_access(session, ctx["patient_user"], doctor_id=ctx["doctor"].id,
                                                 entry_id=entry.id, duration="30 days")
+    from hms.models import DiagnosticBooking, DiagnosticResult, DiagnosticResultAccessGrant, DiagnosticService, DiagnosticSlot
+    service = DiagnosticService(code="TEST-LAB", name="Test laboratory", service_type="laboratory",
+                               created_by_user_id=ctx["admin"].id)
+    session.add(service)
+    session.flush()
+    slot = DiagnosticSlot(service_id=service.id, starts_at=datetime.utcnow(), capacity=1)
+    session.add(slot)
+    session.flush()
+    booking = DiagnosticBooking(patient_id=ctx["patient"].id, service_id=service.id,
+                                slot_id=slot.id, starts_at=slot.starts_at)
+    session.add(booking)
+    session.flush()
+    result = DiagnosticResult(booking_id=booking.id, entered_by_user_id=ctx["admin"].id)
+    session.add(result)
+    session.flush()
+    diagnostic_grant = DiagnosticResultAccessGrant(patient_id=ctx["patient"].id,
+        doctor_id=ctx["doctor"].id, result_id=result.id, granted_by_user_id=ctx["patient_user"].id)
+    session.add(diagnostic_grant)
+    session.flush()
     assert not can_view_patient_profile(session, ctx["doctor_user"], ctx["patient"].id)
     assert can_view_relationship_identifier(session, ctx["doctor_user"], ctx["patient"].id)
     assert can_view_report(session, ctx["doctor_user"], patient_report)
@@ -111,6 +130,7 @@ def test_relationship_revokes_grants_and_uploaders_have_no_implicit_access(ctx):
     assert not can_view_report(session, ctx["doctor_user"], doctor_report)
     assert not can_view_observation(session, ctx["doctor_user"], observation)
     assert observation_grant.active is False and history_grant.active is False
+    assert diagnostic_grant.revoked_at is not None
     _link(ctx)
     assert not can_view_report(session, ctx["doctor_user"], patient_report)
     assert not can_view_observation(session, ctx["doctor_user"], observation)

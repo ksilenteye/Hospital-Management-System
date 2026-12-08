@@ -97,6 +97,10 @@ def has_restricted_access(session: Session, doctor_id: int, patient_id: int,
         RestrictedRecordAccess.record_id == record_id,
         RestrictedRecordAccess.revoked_at.is_(None),
         RestrictedRecordAccess.expires_at > now,
+        # Ordinary clinical record reads are for treatment or follow-up.
+        # Emergency access follows its separate, audited grant workflow; an
+        # unrelated-purpose token must not silently authorize clinical reads.
+        RestrictedRecordAccess.purpose.in_(("treatment", "follow_up")),
     ).order_by(RestrictedRecordAccess.created_at.desc()))
     if row and record_audit:
         log_access(session, actor_user_id=session.get(Doctor, doctor_id).user_id,

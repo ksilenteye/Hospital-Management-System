@@ -20,6 +20,7 @@ from hms.models import (
     EmergencyAccessRequest,
     EmergencyDisclosure,
     EmergencyPostReview,
+    DiagnosticResultAccessGrant,
     GrantType,
     MedicalReport,
     ObservationAccessGrant,
@@ -221,6 +222,15 @@ def revoke_relationship(session: Session, user: User, doctor_id: int, patient_id
             log_audit(session, action="permission.relationship_revoked", actor_user_id=actor.id,
                       entity_type=grant_model.__tablename__, entity_id=grant.id,
                       details={"patient_id": patient_id, "doctor_id": doctor_id})
+    for grant in session.scalars(select(DiagnosticResultAccessGrant).where(
+        DiagnosticResultAccessGrant.doctor_id == doctor_id,
+        DiagnosticResultAccessGrant.patient_id == patient_id,
+        DiagnosticResultAccessGrant.revoked_at.is_(None),
+    )):
+        grant.revoked_at = datetime.utcnow()
+        log_audit(session, action="permission.relationship_revoked", actor_user_id=actor.id,
+                  entity_type="diagnostic_result_access_grant", entity_id=grant.id,
+                  details={"patient_id": patient_id, "doctor_id": doctor_id})
     from hms.models import RestrictedRecordAccess
     for grant in session.scalars(select(RestrictedRecordAccess).where(
         RestrictedRecordAccess.doctor_id == doctor_id,
@@ -715,6 +725,8 @@ def review_emergency_request(
     reason: str | None = None,
 ) -> EmergencyAccessRequest:
     require_admin(admin)
+    if type(hours) is not int or not 1 <= hours <= 24:
+        raise ValidationError("Emergency grants must expire within 1 to 24 hours.")
     req = session.get(EmergencyAccessRequest, request_id)
     if req is None or req.status != RequestStatus.PENDING:
         raise ValidationError("Emergency request is not pending.")
@@ -730,7 +742,7 @@ def review_emergency_request(
             patient_id=req.patient_id,
             approved_by=admin.id,
             approved_scope=approved,
-            expires_at=datetime.utcnow() + timedelta(hours=max(1, hours)),
+            expires_at=datetime.utcnow() + timedelta(hours=hours),
             decision_reason=reason,
         )
         session.add(grant)
@@ -753,6 +765,10 @@ def record_emergency_disclosure(session: Session, user: User, grant: EmergencyAc
     if grant.revoked_at or grant.expires_at <= datetime.utcnow():
         raise PermissionDenied("Emergency grant is not active.")
     doctor = session.get(Doctor, grant.doctor_id)
+    if actor.role == Role.ADMIN:
+        require_admin(actor)
+    elif actor.role == Role.DOCTOR:
+        require_approved_doctor(session, actor)
     if actor.role != Role.ADMIN and (doctor is None or doctor.user_id != actor.id):
         raise PermissionDenied("Only the requesting doctor or an administrator can record disclosure.")
     scope = _validate_emergency_scope(session, grant.patient_id, grant.approved_scope)
@@ -953,6 +969,8 @@ def submit_emergency_post_review(
     corrective_action_required: bool = False,
 ) -> EmergencyPostReview:
     require_admin(admin)
+    if not (governance_notes or "").strip():
+        raise ValidationError("Governance notes are required for emergency post-access sign-off.")
     grant = session.get(EmergencyAccessGrant, grant_id)
     if grant is None:
         raise ValidationError("Emergency grant not found.")
@@ -964,7 +982,7 @@ def submit_emergency_post_review(
         grant_id=grant_id,
         reviewer_admin_id=admin.id,
         is_justified=is_justified,
-        governance_notes=governance_notes,
+        governance_notes=governance_notes.strip(),
         corrective_action_required=corrective_action_required,
     )
     session.add(review)
@@ -1013,21 +1031,32 @@ def register_patient_proxy(
     authorization_document_ref: str,
     valid_to: datetime | None = None,
 ) -> PatientLegalProxy:
+    actor = require_user(session, actor.id)
     patient = session.get(Patient, patient_id)
     if not patient:
         raise ValidationError("Patient not found.")
     proxy_user = session.get(User, proxy_user_id)
     if not proxy_user:
         raise ValidationError("Proxy user not found.")
-    if actor.role != Role.ADMIN and (patient.user_id != actor.id and proxy_user.id != actor.id):
-        raise PermissionDenied("Only the patient or an administrator can register a legal proxy.")
+    if actor.role == Role.ADMIN:
+        require_admin(actor)
+    else:
+        owner = require_patient(session, actor)
+        if owner.id != patient_id:
+            raise PermissionDenied("Only the patient or an administrator can register a legal proxy.")
+    if proxy_user.role != Role.PATIENT or proxy_user.account_status != AccountStatus.ACTIVE:
+        raise ValidationError("A legal proxy must have an active patient account.")
+    if not (authorization_document_ref or "").strip():
+        raise ValidationError("Enter a reference for the legal authorization document.")
+    if valid_to is not None and valid_to <= datetime.utcnow():
+        raise ValidationError("Proxy authorization must expire in the future.")
 
     proxy = PatientLegalProxy(
         patient_id=patient_id,
         proxy_user_id=proxy_user_id,
         relationship_type=relationship_type,
         scope=scope,
-        authorization_document_ref=authorization_document_ref,
+        authorization_document_ref=authorization_document_ref.strip(),
         approved_by_admin_id=actor.id if actor.role == Role.ADMIN else None,
         valid_to=valid_to,
         active=True,
@@ -1039,19 +1068,29 @@ def register_patient_proxy(
 
 
 def revoke_patient_proxy(session: Session, actor: User, proxy_id: int) -> None:
+    actor = require_user(session, actor.id)
     proxy = session.get(PatientLegalProxy, proxy_id)
     if not proxy or not proxy.active:
         raise ValidationError("Active proxy not found.")
     patient = session.get(Patient, proxy.patient_id)
-    if actor.role != Role.ADMIN and (patient and patient.user_id != actor.id and proxy.proxy_user_id != actor.id):
-        raise PermissionDenied("Not authorized to revoke this proxy.")
+    if actor.role == Role.ADMIN:
+        require_admin(actor)
+    else:
+        owner = require_patient(session, actor)
+        if patient is None or patient.id != owner.id:
+            raise PermissionDenied("Only the patient or an administrator can revoke this proxy.")
     proxy.active = False
     proxy.revoked_at = datetime.utcnow()
     session.flush()
     log_audit(session, action="proxy.revoke", actor_user_id=actor.id, entity_type="patient_proxy", entity_id=proxy.id)
 
 
-def list_proxies_for_patient(session: Session, patient_id: int) -> list[PatientLegalProxy]:
+def list_proxies_for_patient(session: Session, user: User, patient_id: int) -> list[PatientLegalProxy]:
+    actor = require_user(session, user.id)
+    if actor.role == Role.ADMIN:
+        require_admin(actor)
+    elif require_patient(session, actor).id != patient_id:
+        raise PermissionDenied("Cannot view another patient's proxy authorizations.")
     return list(
         session.scalars(
             select(PatientLegalProxy).where(PatientLegalProxy.patient_id == patient_id, PatientLegalProxy.active.is_(True))
@@ -1060,6 +1099,9 @@ def list_proxies_for_patient(session: Session, patient_id: int) -> list[PatientL
 
 
 def list_dependents_for_proxy_user(session: Session, proxy_user_id: int) -> list[Patient]:
+    proxy_user = require_user(session, proxy_user_id)
+    if proxy_user.account_status != AccountStatus.ACTIVE:
+        raise PermissionDenied("Proxy account is not active.")
     proxies = list(
         session.scalars(
             select(PatientLegalProxy).where(

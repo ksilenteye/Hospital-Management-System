@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 from hms.audit import log_audit
 from hms.errors import PermissionDenied, ValidationError
 from hms.models import (Appointment, Doctor, DoctorLeave, DoctorNurseAssignment, DoctorSchedule, DoctorWorkplace, NurseAssignment,
-                        Patient, Role, User, NotificationCategory, HealthcareFacility, FacilityStatus, ApprovalStatus)
+                        Patient, Role, User, NotificationCategory, HealthcareFacility, FacilityStatus, ApprovalStatus,
+                        WardRoundVisit)
 from hms.services.auth import require_approved_doctor, require_patient, require_user
 from hms.services.notifications import send_notification
 from hms.services.directory import schedule_windows_for_date
@@ -36,6 +37,12 @@ def book_appointment(session: Session, patient_user: User, doctor_id: int, start
                       and starts_at.second == 0 and starts_at.microsecond == 0), None)
     if scheduled is None:
         raise ValidationError("That time is outside the doctor's published schedule.")
+    overlaps_across_workplaces = [window for window in windows
+        if window.workplace_id != scheduled.workplace_id
+        and window.start_minute < minute + scheduled.slot_duration_minutes
+        and window.end_minute > minute]
+    if overlaps_across_workplaces:
+        raise ValidationError("The doctor's published hours overlap across hospital workplaces. Contact management to correct the schedule.")
     ends_at = starts_at + timedelta(minutes=scheduled.slot_duration_minutes)
     leave = session.scalar(select(DoctorLeave.id).where(
         DoctorLeave.doctor_id == doctor.id, DoctorLeave.status == "approved",
@@ -43,6 +50,10 @@ def book_appointment(session: Session, patient_user: User, doctor_id: int, start
     ))
     if leave:
         raise ValidationError("The doctor is marked as unavailable for that time.")
+    ward_rounds = list(session.scalars(select(WardRoundVisit).where(
+        WardRoundVisit.doctor_id == doctor.id, WardRoundVisit.scheduled_at < ends_at)))
+    if any(row.scheduled_at + timedelta(minutes=row.duration_minutes) > starts_at for row in ward_rounds):
+        raise ValidationError("The doctor is scheduled for a ward round at that time.")
     nearby = list(session.scalars(select(Appointment).where(
         Appointment.doctor_id == doctor.id,
         Appointment.starts_at >= starts_at - timedelta(minutes=60),
@@ -120,6 +131,9 @@ def leave_rebooking_options(session: Session, appointment: Appointment, *, limit
                     if not (window.start_minute<=minute and minute+window.slot_duration_minutes<=window.end_minute and (minute-window.start_minute)%window.slot_duration_minutes==0): continue
                     end=start+timedelta(minutes=window.slot_duration_minutes)
                     if session.scalar(select(DoctorLeave.id).where(DoctorLeave.doctor_id==doctor.id,DoctorLeave.status=="approved",DoctorLeave.starts_at<end,DoctorLeave.ends_at>start)): continue
+                    rounds=list(session.scalars(select(WardRoundVisit).where(
+                        WardRoundVisit.doctor_id==doctor.id, WardRoundVisit.scheduled_at<end)))
+                    if any(r.scheduled_at+timedelta(minutes=r.duration_minutes)>start for r in rounds): continue
                     conflicts=list(session.scalars(select(Appointment).where(Appointment.doctor_id==doctor.id,Appointment.id!=appointment.id,Appointment.status.notin_(["cancelled","no_show"]),Appointment.starts_at<end)))
                     if any((x.ends_at or x.starts_at+timedelta(minutes=30))>start for x in conflicts): continue
                     if doctor.id==appointment.doctor_id:
@@ -204,7 +218,12 @@ def update_appointment(session: Session, user: User, appointment_id: int, status
         allowed = set()
     if status not in allowed:
         raise PermissionDenied("You cannot make that appointment update.")
+    if status == "no_show" and datetime.now() < appointment.starts_at + timedelta(minutes=15):
+        raise ValidationError("Mark no-show only after the appointment start time and 15-minute grace period.")
     appointment.status = status
+    if status == "cancelled":
+        appointment.needs_reschedule = False
+        appointment.absence_leave_id = None
     appointment.updated_at = datetime.utcnow()
     log_audit(session, action=f"appointment.{status}", actor_user_id=user.id,
               entity_type="appointment", entity_id=appointment.id)

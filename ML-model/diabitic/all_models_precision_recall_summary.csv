@@ -1,0 +1,5 @@
+model_name,description,threshold,precision,recall,features_used,precision_%,recall_%
+default_threshold_all_features,Standard model with 0.5 classification threshold using all features.,0.5,0.9710743801652892,0.6911764705882353,All features,97.11,69.12
+fixed_recall_sensitivity_all_features,Model with threshold set to achieve ~95% recall using all features.,0.05567633975101622,0.40735183795948987,0.9582352941176471,All features,40.74,95.82
+reduced_features_sensitivity,Model with threshold 0.0557 excluding heart disease and hypertension.,0.05567633975101622,0.39385136770757684,0.9570588235294117,Excluding heart_disease and hypertension,39.39,95.71
+f2_optimized_all_features,Model using mathematically optimized F2 threshold to balance FP and FN.,0.15713579648691908,0.6298729741568112,0.8458823529411764,All features,62.99,84.59

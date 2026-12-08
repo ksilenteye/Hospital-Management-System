@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from hms.errors import PermissionDenied
+from hms.errors import PermissionDenied, ValidationError
 from hms.models import ObservationSource, User
 from hms.services.health import record_observation
 from hms.services.nursing import assign_patient, create_nurse, create_task, update_task
@@ -17,6 +17,8 @@ def test_nurse_assignment_task_and_observation_scope(ctx):
     update_task(session, nurse_user, task.id, "completed", "Recorded at bedside")
     session.refresh(task)
     assert task.status == "completed"
+    with pytest.raises(ValidationError, match="valid status"):
+        update_task(session, nurse_user, task.id, "in_progress")
     observation = record_observation(
         session, nurse_user, patient_id=ctx["patient"].id, type_code="spo2", measurement_at=datetime.utcnow(),
         value_numeric=98, unit="%", source=ObservationSource.NURSE,

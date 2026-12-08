@@ -29,6 +29,7 @@ class Settings:
     bootstrap_admin_email: str | None
     bootstrap_admin_password: str | None
     local_token_display: bool = False
+    environment: str = "development"
 
 
 def load_settings() -> Settings:
@@ -41,6 +42,8 @@ def load_settings() -> Settings:
     email = os.getenv("HMS_BOOTSTRAP_ADMIN_EMAIL", "").strip() or None
     password = os.getenv("HMS_BOOTSTRAP_ADMIN_PASSWORD", "").strip() or None
     default_db = "sqlite:///" + (ROOT_DIR / "data" / "hms.db").as_posix()
+    environment = os.getenv("HMS_ENVIRONMENT", "development").strip().lower()
+    requested_token_display = _bool("HMS_LOCAL_TOKEN_DISPLAY", False)
     return Settings(
         database_url=os.getenv("HMS_DATABASE_URL", default_db),
         upload_dir=upload,
@@ -50,5 +53,6 @@ def load_settings() -> Settings:
         tesseract_cmd=tess,
         bootstrap_admin_email=email,
         bootstrap_admin_password=password,
-        local_token_display=os.getenv("HMS_LOCAL_TOKEN_DISPLAY", "false").strip().lower() in {"1", "true", "yes", "on"},
+        local_token_display=requested_token_display and environment in {"development", "test"},
+        environment=environment,
     )

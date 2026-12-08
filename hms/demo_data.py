@@ -213,7 +213,7 @@ def seed_demo_data(session: Session, password: str) -> dict:
                 DoctorSchedule.weekday == weekday, DoctorSchedule.start_minute == 540,
                 DoctorSchedule.end_minute == 1020))
             if exists is None:
-                add_schedule(session, session.get(User, doctor.user_id), workplace.id,
+                add_schedule(session, admin, workplace.id,
                              weekday, 540, 1020, 30)
         if session.scalar(select(DoctorAttendance.id).where(
                 DoctorAttendance.doctor_id == doctor.id,
@@ -224,7 +224,7 @@ def seed_demo_data(session: Session, password: str) -> dict:
             DoctorAvailability.doctor_id == doctor.id,
             DoctorAvailability.workplace_id == workplace.id))
         if availability is None or not availability.is_available:
-            set_manual_availability(session, session.get(User, doctor.user_id), workplace.id, True)
+            set_manual_availability(session, admin, workplace.id, True)
 
     rooms = []
     for name in ("DEMO — Consultation Room 1", "DEMO — Consultation Room 2", "DEMO — Treatment Room"):

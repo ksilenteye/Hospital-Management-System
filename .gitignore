@@ -1,0 +1,22 @@
+# Local secrets and runtime data
+.env
+data/
+uploads/
+*.db
+*.sqlite
+*.sqlite3
+hms_streamlit*.log
+
+# Python/build output
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+**/.venv/
+
+# Graphify generated cache
+graphify-out/cache/
+
+# Oversized research/training artifacts
+ML-model/Lung/efficientnetv2_l_best.pt
+ML-model/Lung/lung_results.zip

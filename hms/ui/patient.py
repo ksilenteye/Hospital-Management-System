@@ -49,6 +49,7 @@ from hms.ui.common import appointment_day_groups
 from hms.services import operations as ops_svc
 from hms.services import sensitivity as sensitivity_svc
 from hms.services import diagnostics as diagnostic_svc
+from hms.services import diagnostic_ai as diagnostic_ai_svc
 from hms.services.notifications import list_notifications
 
 
@@ -226,6 +227,14 @@ def _diagnostic_tests(session, user, patient):
                 st.rerun()
         elif result:
             st.caption("Result is awaiting verification/release.")
+
+
+    final_assessments = diagnostic_ai_svc.patient_visible_assessments(session, user)
+    if final_assessments:
+        st.subheader("Doctor-approved final assessment")
+        for review, _result in final_assessments:
+            with st.expander(f"Final clinical assessment · {review.reviewed_at:%Y-%m-%d %H:%M} UTC"):
+                st.write(review.clinical_assessment)
 
 
 def _appointments(session, user, patient):
@@ -643,6 +652,16 @@ def _directory(session, user, patient):
                 st.success("Request sent.")
             except HMSError as exc:
                 st.error(str(exc))
+    outgoing_requests = list(session.scalars(select(AccessRequest).where(
+        AccessRequest.patient_id == patient.id,
+        AccessRequest.direction == AccessDirection.PATIENT_TO_DOCTOR,
+        AccessRequest.status == RequestStatus.PENDING,
+    ).order_by(AccessRequest.created_at.desc())))
+    if outgoing_requests:
+        st.subheader("Your pending doctor requests")
+        for req in outgoing_requests:
+            doctor = session.get(Doctor, req.doctor_id)
+            st.info(f"Pending with {doctor.full_name if doctor else 'doctor'} · request #{req.id}")
     st.subheader("Incoming doctor requests")
     rows = session.scalars(
         select(AccessRequest).where(

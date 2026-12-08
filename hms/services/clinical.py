@@ -66,40 +66,41 @@ def save_report_draft(
 ) -> ClinicalReport:
     doctor, appointment = _doctor_encounter(session, user, appointment_id)
     content = _content(values)
-    if report_id is None:
-        existing_draft = session.scalar(select(ClinicalReport).where(
-            ClinicalReport.appointment_id == appointment.id,
-            ClinicalReport.doctor_id == doctor.id, ClinicalReport.status == "draft",
-        ))
-        if existing_draft:
-            raise ValidationError("A draft already exists for this encounter; continue editing that draft.")
-        if amendment_of_id is not None:
-            original = session.get(ClinicalReport, amendment_of_id)
-            if original is None or original.appointment_id != appointment.id or original.doctor_id != doctor.id or original.status != "finalized":
-                raise ValidationError("Choose a finalized report from this encounter to amend.")
-        report = ClinicalReport(
-            patient_id=appointment.patient_id, doctor_id=doctor.id, appointment_id=appointment.id,
-            amendment_of_id=amendment_of_id, status="draft", latest_version=0,
+    with session.begin_nested():
+        if report_id is None:
+            existing_draft = session.scalar(select(ClinicalReport).where(
+                ClinicalReport.appointment_id == appointment.id,
+                ClinicalReport.doctor_id == doctor.id, ClinicalReport.status == "draft",
+            ))
+            if existing_draft:
+                raise ValidationError("A draft already exists for this encounter; continue editing that draft.")
+            if amendment_of_id is not None:
+                original = session.get(ClinicalReport, amendment_of_id)
+                if original is None or original.appointment_id != appointment.id or original.doctor_id != doctor.id or original.status != "finalized":
+                    raise ValidationError("Choose a finalized report from this encounter to amend.")
+            report = ClinicalReport(
+                patient_id=appointment.patient_id, doctor_id=doctor.id, appointment_id=appointment.id,
+                amendment_of_id=amendment_of_id, status="draft", latest_version=0,
+            )
+            session.add(report)
+            session.flush()
+        else:
+            report = session.get(ClinicalReport, report_id)
+            if report is None or report.appointment_id != appointment.id or report.doctor_id != doctor.id:
+                raise PermissionDenied("Clinical report does not belong to this encounter.")
+            if report.status != "draft":
+                raise ValidationError("Finalized reports are immutable. Create an amendment instead.")
+        report.latest_version += 1
+        report.updated_at = datetime.utcnow()
+        version = ClinicalReportVersion(
+            report_id=report.id, version_number=report.latest_version, content=content,
+            state="draft", created_by_user_id=user.id,
         )
-        session.add(report)
+        session.add(version)
+        log_audit(session, action="clinical_report.draft_saved", actor_user_id=user.id,
+                  entity_type="clinical_report", entity_id=report.id,
+                  details={"version": report.latest_version, "appointment_id": appointment.id})
         session.flush()
-    else:
-        report = session.get(ClinicalReport, report_id)
-        if report is None or report.appointment_id != appointment.id or report.doctor_id != doctor.id:
-            raise PermissionDenied("Clinical report does not belong to this encounter.")
-        if report.status != "draft":
-            raise ValidationError("Finalized reports are immutable. Create an amendment instead.")
-    report.latest_version += 1
-    report.updated_at = datetime.utcnow()
-    version = ClinicalReportVersion(
-        report_id=report.id, version_number=report.latest_version, content=content,
-        state="draft", created_by_user_id=user.id,
-    )
-    session.add(version)
-    log_audit(session, action="clinical_report.draft_saved", actor_user_id=user.id,
-              entity_type="clinical_report", entity_id=report.id,
-              details={"version": report.latest_version, "appointment_id": appointment.id})
-    session.flush()
     return report
 
 
@@ -114,18 +115,19 @@ def finalize_clinical_report(session: Session, user: User, report_id: int, value
         raise ValidationError("Finalized reports are immutable. Create an amendment instead.")
     content = _content(values)
     _require_final_report(content)
-    report.latest_version += 1
-    report.status = "finalized"
-    report.finalized_at = datetime.utcnow()
-    report.updated_at = report.finalized_at
-    session.add(ClinicalReportVersion(
-        report_id=report.id, version_number=report.latest_version, content=content,
-        state="finalized", created_by_user_id=user.id,
-    ))
-    log_audit(session, action="clinical_report.finalized", actor_user_id=user.id,
-              entity_type="clinical_report", entity_id=report.id,
-              details={"version": report.latest_version, "appointment_id": report.appointment_id})
-    session.flush()
+    with session.begin_nested():
+        report.latest_version += 1
+        report.status = "finalized"
+        report.finalized_at = datetime.utcnow()
+        report.updated_at = report.finalized_at
+        session.add(ClinicalReportVersion(
+            report_id=report.id, version_number=report.latest_version, content=content,
+            state="finalized", created_by_user_id=user.id,
+        ))
+        log_audit(session, action="clinical_report.finalized", actor_user_id=user.id,
+                  entity_type="clinical_report", entity_id=report.id,
+                  details={"version": report.latest_version, "appointment_id": report.appointment_id})
+        session.flush()
     return report
 
 
@@ -175,8 +177,11 @@ def prescriptions_for_appointment(session: Session, user: User, appointment_id: 
         Prescription.appointment_id == appointment_id, Prescription.doctor_id == doctor.id
     ).order_by(Prescription.created_at)))
     from hms.services.sensitivity import has_restricted_access
-    return [r for r in rows if r.sensitivity == "standard" or
-            has_restricted_access(session, doctor.id, r.patient_id, "prescription", r.id, record_audit=True)]
+    superseded = set(session.scalars(select(Prescription.amendment_of_id).where(
+        Prescription.status == "finalized", Prescription.amendment_of_id.in_([r.id for r in rows])
+    ))) if rows else set()
+    return [r for r in rows if r.id not in superseded and (r.sensitivity == "standard" or
+            has_restricted_access(session, doctor.id, r.patient_id, "prescription", r.id, record_audit=True))]
 
 
 def _prescription_snapshot(session: Session, items: list[dict]) -> list[dict]:
@@ -213,39 +218,40 @@ def save_prescription_draft(
 ) -> Prescription:
     doctor, appointment = _doctor_encounter(session, user, appointment_id)
     snapshot = _prescription_snapshot(session, items)
-    if prescription_id is None:
-        existing = session.scalar(select(Prescription).where(
-            Prescription.appointment_id == appointment.id, Prescription.doctor_id == doctor.id,
-            Prescription.status == "draft",
+    with session.begin_nested():
+        if prescription_id is None:
+            existing = session.scalar(select(Prescription).where(
+                Prescription.appointment_id == appointment.id, Prescription.doctor_id == doctor.id,
+                Prescription.status == "draft",
+            ))
+            if existing:
+                raise ValidationError("A prescription draft already exists for this encounter; continue editing it.")
+            if amendment_of_id is not None:
+                original = session.get(Prescription, amendment_of_id)
+                if original is None or original.appointment_id != appointment.id or original.doctor_id != doctor.id or original.status != "finalized":
+                    raise ValidationError("Choose a finalized prescription from this encounter to amend.")
+            prescription = Prescription(
+                patient_id=appointment.patient_id, doctor_id=doctor.id, appointment_id=appointment.id,
+                amendment_of_id=amendment_of_id, status="draft", latest_version=0,
+            )
+            session.add(prescription)
+            session.flush()
+        else:
+            prescription = session.get(Prescription, prescription_id)
+            if prescription is None or prescription.appointment_id != appointment.id or prescription.doctor_id != doctor.id:
+                raise PermissionDenied("Prescription does not belong to this encounter.")
+            if prescription.status != "draft":
+                raise ValidationError("Finalized prescriptions are immutable. Create an amendment instead.")
+        prescription.latest_version += 1
+        prescription.updated_at = datetime.utcnow()
+        session.add(PrescriptionVersion(
+            prescription_id=prescription.id, version_number=prescription.latest_version,
+            items=snapshot, state="draft", created_by_user_id=user.id,
         ))
-        if existing:
-            raise ValidationError("A prescription draft already exists for this encounter; continue editing it.")
-        if amendment_of_id is not None:
-            original = session.get(Prescription, amendment_of_id)
-            if original is None or original.appointment_id != appointment.id or original.doctor_id != doctor.id or original.status != "finalized":
-                raise ValidationError("Choose a finalized prescription from this encounter to amend.")
-        prescription = Prescription(
-            patient_id=appointment.patient_id, doctor_id=doctor.id, appointment_id=appointment.id,
-            amendment_of_id=amendment_of_id, status="draft", latest_version=0,
-        )
-        session.add(prescription)
+        log_audit(session, action="prescription.draft_saved", actor_user_id=user.id,
+                  entity_type="prescription", entity_id=prescription.id,
+                  details={"version": prescription.latest_version, "appointment_id": appointment.id})
         session.flush()
-    else:
-        prescription = session.get(Prescription, prescription_id)
-        if prescription is None or prescription.appointment_id != appointment.id or prescription.doctor_id != doctor.id:
-            raise PermissionDenied("Prescription does not belong to this encounter.")
-        if prescription.status != "draft":
-            raise ValidationError("Finalized prescriptions are immutable. Create an amendment instead.")
-    prescription.latest_version += 1
-    prescription.updated_at = datetime.utcnow()
-    session.add(PrescriptionVersion(
-        prescription_id=prescription.id, version_number=prescription.latest_version,
-        items=snapshot, state="draft", created_by_user_id=user.id,
-    ))
-    log_audit(session, action="prescription.draft_saved", actor_user_id=user.id,
-              entity_type="prescription", entity_id=prescription.id,
-              details={"version": prescription.latest_version, "appointment_id": appointment.id})
-    session.flush()
     return prescription
 
 
@@ -260,18 +266,19 @@ def finalize_prescription(session: Session, user: User, prescription_id: int, it
         raise ValidationError("Finalized prescriptions are immutable. Create an amendment instead.")
     snapshot = _prescription_snapshot(session, items)
     _require_complete_prescription(snapshot)
-    prescription.latest_version += 1
-    prescription.status = "finalized"
-    prescription.finalized_at = datetime.utcnow()
-    prescription.updated_at = prescription.finalized_at
-    session.add(PrescriptionVersion(
-        prescription_id=prescription.id, version_number=prescription.latest_version,
-        items=snapshot, state="finalized", created_by_user_id=user.id,
-    ))
-    log_audit(session, action="prescription.finalized", actor_user_id=user.id,
-              entity_type="prescription", entity_id=prescription.id,
-              details={"version": prescription.latest_version, "appointment_id": prescription.appointment_id})
-    session.flush()
+    with session.begin_nested():
+        prescription.latest_version += 1
+        prescription.status = "finalized"
+        prescription.finalized_at = datetime.utcnow()
+        prescription.updated_at = prescription.finalized_at
+        session.add(PrescriptionVersion(
+            prescription_id=prescription.id, version_number=prescription.latest_version,
+            items=snapshot, state="finalized", created_by_user_id=user.id,
+        ))
+        log_audit(session, action="prescription.finalized", actor_user_id=user.id,
+                  entity_type="prescription", entity_id=prescription.id,
+                  details={"version": prescription.latest_version, "appointment_id": prescription.appointment_id})
+        session.flush()
     for nurse_id in session.scalars(select(NurseAssignment.nurse_user_id).where(
         NurseAssignment.patient_id == prescription.patient_id,
         NurseAssignment.active.is_(True),
@@ -292,7 +299,12 @@ def patient_finalized_documents(session: Session, user: User, patient_id: int) -
     reports = list(session.scalars(select(ClinicalReport).where(
         ClinicalReport.patient_id == patient.id, ClinicalReport.status == "finalized"
     ).order_by(ClinicalReport.finalized_at.desc())))
+    superseded_ids = set(session.scalars(select(Prescription.amendment_of_id).where(
+        Prescription.patient_id == patient.id, Prescription.status == "finalized",
+        Prescription.amendment_of_id.is_not(None),
+    )))
     prescriptions = list(session.scalars(select(Prescription).where(
-        Prescription.patient_id == patient.id, Prescription.status == "finalized"
+        Prescription.patient_id == patient.id, Prescription.status == "finalized",
+        ~Prescription.id.in_(superseded_ids) if superseded_ids else True,
     ).order_by(Prescription.finalized_at.desc())))
     return reports, prescriptions

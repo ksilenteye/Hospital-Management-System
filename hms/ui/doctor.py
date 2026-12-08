@@ -27,6 +27,7 @@ from hms.models import (
     DoctorSchedule,
     DoctorWorkplace,
     EmergencyAccessRequest,
+    EmergencyAccessGrant,
     FacilityRequest,
     FacilityType,
     HealthcareFacility,
@@ -337,7 +338,8 @@ def _encounter_scribe_mock(session, user, appointment):
     st.markdown("#### Clinical Scribe (mock)")
     st.caption("Text-only mock: no microphone, audio capture, or speech recognition. Enter/paste text with labels; review and approve extracted fields before applying them. Highlights are review cues, not diagnoses.")
     consent = session.scalar(select(ScribeConsent).where(
-        ScribeConsent.appointment_id == appointment.id).order_by(ScribeConsent.consented_at.desc()))
+        ScribeConsent.appointment_id == appointment.id).order_by(
+            ScribeConsent.consented_at.desc(), ScribeConsent.id.desc()))
     allowed = bool(consent and consent.consented and not consent.revoked_at)
     if not allowed:
         st.info("Obtain the patient's explicit consent before using the mock scribe.")
@@ -505,8 +507,37 @@ def _ai_diagnostic_assistant(session, user, doctor, settings):
         st.info("The diagnostic booking must be completed before AI analysis.")
     else:
         chosen_model = st.selectbox("Model", ready, format_func=lambda model: f"{model.name} · {model.version}")
+        if chosen_model.model_key == "diabetes_hist_gradient_boosting_default":
+            st.caption("Decision threshold: 0.50 (default operating point). The stored score is the model probability for class 1.")
+        elif chosen_model.model_key == "diabetes_f2_optimized":
+            st.caption("Decision threshold: 0.157136 (F₂-selected operating point). This favors recall and may flag more cases for follow-up.")
+        if chosen_model.model_key == "brain_tumor_effnetb0":
+            st.warning("Experimental MRI model: its notebook mixed original training and testing images before splitting. Its evaluation is not an independent test.")
+            from hms.ml.inference import assess_brain_mri_image
+            try:
+                brain_image = diagnostic_svc.read_result_image(session, settings, user, result.id)
+                brain_image_ok, brain_image_message = assess_brain_mri_image(brain_image)
+            except HMSError as exc:
+                brain_image_ok, brain_image_message = False, str(exc)
+            if brain_image_ok:
+                st.info(brain_image_message)
+            else:
+                st.error(brain_image_message)
+        elif chosen_model.model_key in {"lung_resnet50", "lung_efficientnetv2_l"}:
+            from hms.ml.inference import assess_lung_xray_image
+            try:
+                xray_image = diagnostic_svc.read_result_image(session, settings, user, result.id)
+                brain_image_ok, xray_image_message = assess_lung_xray_image(xray_image)
+            except HMSError as exc:
+                brain_image_ok, xray_image_message = False, str(exc)
+            if brain_image_ok:
+                st.info(xray_image_message)
+            else:
+                st.error(xray_image_message)
+        else:
+            brain_image_ok = True
         confirmed = st.checkbox("I confirm this is the intended patient result and I am requesting a non-diagnostic model analysis.")
-        if st.button("Run AI Analysis", disabled=not confirmed, key=f"run_ai_{result.id}_{chosen_model.id}"):
+        if st.button("Run AI Analysis", disabled=(not confirmed or not brain_image_ok), key=f"run_ai_{result.id}_{chosen_model.id}"):
             try:
                 with st.spinner("Running the selected model and preparing its bounded explanation..."):
                     analysis, prediction = diagnostic_ai_svc.run_analysis(
@@ -522,7 +553,9 @@ def _ai_diagnostic_assistant(session, user, doctor, settings):
     if not history:
         st.caption("No completed analysis history exists for this result.")
     for analysis, prediction, model, _result in history:
-        st.markdown(f"**Analysis #{analysis.id} · {model.name} {model.version} · {analysis.completed_at}**")
+        saved_version = (analysis.input_metadata or {}).get("model_version", model.version)
+        saved_key = (analysis.input_metadata or {}).get("model_key", model.model_key)
+        st.markdown(f"**Analysis #{analysis.id} · {saved_key} {saved_version} · {analysis.completed_at}**")
         st.write(f"Predicted class: **{prediction.predicted_class}**")
         if prediction.score is not None:
             st.write(f"Model score: {prediction.score:.4f}")
@@ -812,6 +845,10 @@ def _profile(session, user, doctor):
         st.info("You do not currently have an active hospital assignment. Contact administration.")
 
 
+def _format_schedule_minute(value: int) -> str:
+    return "24:00" if value == 24 * 60 else f"{value // 60:02d}:{value % 60:02d}"
+
+
 def _schedule(session, user, doctor):
     wps=[w for w in session.scalars(select(DoctorWorkplace).where(DoctorWorkplace.doctor_id==doctor.id,DoctorWorkplace.active.is_(True)))
          if w.facility and w.facility.status.value=="active"]
@@ -833,6 +870,9 @@ def _schedule(session, user, doctor):
     st.subheader("Appointment capacity")
     st.caption(f"Management requires at least {doctor.minimum_appointments_per_hour} appointment(s) per hour. You may choose a higher capacity up to 6 per hour.")
     current_rows=list(session.scalars(select(DoctorSchedule).where(DoctorSchedule.doctor_id==doctor.id,DoctorSchedule.workplace_id==wp.id,DoctorSchedule.is_cancelled.is_(False))))
+    cancelled_rows=list(session.scalars(select(DoctorSchedule).where(
+        DoctorSchedule.doctor_id==doctor.id, DoctorSchedule.workplace_id==wp.id,
+        DoctorSchedule.is_cancelled.is_(True)).order_by(DoctorSchedule.weekday, DoctorSchedule.start_minute)))
     current_rate=current_rows[0].appointments_per_hour if current_rows else max(doctor.minimum_appointments_per_hour,2)
     rates=list(range(doctor.minimum_appointments_per_hour,7))
     rate=st.selectbox("Appointments per hour",rates,index=(rates.index(current_rate) if current_rate in rates else 0),key=f"capacity_{doctor.id}_{wp.id}")
@@ -840,13 +880,18 @@ def _schedule(session, user, doctor):
         try: dir_svc.doctor_set_appointment_capacity(session,user,wp.id,rate); st.success("Capacity updated."); st.rerun()
         except HMSError as exc: st.error(str(exc))
     st.subheader("Published calendar")
+    if cancelled_rows:
+        with st.expander("Cancelled schedule history"):
+            weekday_names=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]
+            for row in cancelled_rows:
+                st.caption(f"{weekday_names[row.weekday]} · {_format_schedule_minute(row.start_minute)}–{_format_schedule_minute(row.end_minute)} · cancelled")
     focus=st.date_input("Calendar date",value=date.today(),key=f"doctor_calendar_{doctor.id}_{wp.id}")
     windows=dir_svc.schedule_windows_for_date(session,doctor.id,wp.id,focus)
     if windows:
-        st.write(" · ".join(f"{time(w.start_minute//60,w.start_minute%60):%H:%M}–{time(w.end_minute//60,w.end_minute%60):%H:%M} · {60//w.slot_duration_minutes} appointments/hour" for w in windows))
+        st.write(" · ".join(f"{_format_schedule_minute(w.start_minute)}–{_format_schedule_minute(w.end_minute)} · {60//w.slot_duration_minutes} appointments/hour" for w in windows))
     else: st.info("No published working hours for this date.")
     begin=datetime.combine(focus,time.min); finish=begin+timedelta(days=1)
-    for appt in session.scalars(select(Appointment).where(Appointment.doctor_id==doctor.id,Appointment.starts_at>=begin,Appointment.starts_at<finish,Appointment.status.notin_(["cancelled","no_show"])).order_by(Appointment.starts_at)):
+    for appt in session.scalars(select(Appointment).where(Appointment.doctor_id==doctor.id,Appointment.starts_at>=begin,Appointment.starts_at<finish).order_by(Appointment.starts_at)):
         patient=session.get(Patient,appt.patient_id); end_at=appt.ends_at or appt.starts_at+timedelta(minutes=30)
         tag=" · PATIENT ACTION NEEDED" if appt.needs_reschedule else ""
         st.write(f"{appt.starts_at:%H:%M}–{end_at:%H:%M} · {patient.patient_code if patient else 'Patient'} · {appt.status.title()}{tag}")
@@ -881,6 +926,16 @@ def _patients(session, user, doctor):
                     st.success("Care-relationship request sent. The patient must separately authorize each record type or item.")
         except HMSError as exc:
             st.error(str(exc))
+    outgoing = list(session.scalars(select(AccessRequest).where(
+        AccessRequest.doctor_id == doctor.id,
+        AccessRequest.direction == AccessDirection.DOCTOR_TO_PATIENT,
+        AccessRequest.status == RequestStatus.PENDING,
+    ).order_by(AccessRequest.created_at.desc())))
+    if outgoing:
+        st.subheader("Your pending patient requests")
+        for req in outgoing:
+            patient = session.get(Patient, req.patient_id)
+            st.info(f"Pending with {patient.patient_code if patient else 'patient'} · request #{req.id}")
     st.subheader("Incoming patient requests")
     for req in session.scalars(
         select(AccessRequest).where(
@@ -1051,6 +1106,43 @@ def _emergency(session, user, doctor):
     st.subheader("Your emergency requests")
     for req in session.scalars(select(EmergencyAccessRequest).where(EmergencyAccessRequest.doctor_id == doctor.id)):
         st.write(f"Emergency request #{req.id} · status={req.status.value} · patient={req.patient_id}")
+    active_grants = list(session.scalars(select(EmergencyAccessGrant).where(
+        EmergencyAccessGrant.doctor_id == doctor.id,
+        EmergencyAccessGrant.revoked_at.is_(None),
+        EmergencyAccessGrant.expires_at > datetime.utcnow(),
+    ).order_by(EmergencyAccessGrant.granted_at.desc())))
+    st.subheader("Patients available under active emergency grants")
+    if not active_grants:
+        st.caption("No active emergency grants.")
+    for grant in active_grants:
+        patient = session.get(Patient, grant.patient_id)
+        if patient is None:
+            continue
+        with st.expander(f"{patient.patient_code} · grant #{grant.id}"):
+            scope = grant.approved_scope or {}
+            if scope.get("profile") and access_svc.can_view_patient_profile(session, user, patient.id):
+                st.write(f"Patient: {patient.full_name} · code {patient.patient_code}")
+            if scope.get("all_reports") or scope.get("report_ids"):
+                reports = list(session.scalars(select(MedicalReport).where(MedicalReport.patient_id == patient.id)))
+                for report in reports:
+                    if not access_svc.can_view_report(session, user, report):
+                        continue
+                    st.write(f"Raw report {report.report_code} · {report.report_type}")
+                    try:
+                        rec, data = report_svc.read_report_bytes(session, user, report.id)
+                        st.download_button("Download raw report", data=data,
+                            file_name=rec.original_filename, key=f"emergency_report_{grant.id}_{report.id}")
+                    except HMSError as exc:
+                        st.error(str(exc))
+            if scope.get("all_observations") or scope.get("observation_ids"):
+                observations = list(session.scalars(select(PatientObservation).where(
+                    PatientObservation.patient_id == patient.id)))
+                for observation in observations:
+                    if not access_svc.can_view_observation(session, user, observation):
+                        continue
+                    version = current_version(session, user, observation.id)
+                    if version:
+                        st.write(f"Observation #{observation.id} · {version.value_numeric or version.value_text} {version.unit or ''}")
 
 
 def _transfers(session, user, doctor):

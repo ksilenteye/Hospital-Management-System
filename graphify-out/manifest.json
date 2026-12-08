@@ -1,8 +1,8 @@
 {
   "app.py": {
-    "mtime": 1796476712.5256062,
-    "seen": 1796479965.5912435,
-    "ast_hash": "a0a8f4aaeb4e9ee6887d7ff721d56700",
+    "mtime": 1796757233.0917332,
+    "seen": 1796759422.5375218,
+    "ast_hash": "3ce903448376e56f966bf9b8a3201c4b",
     "semantic_hash": ""
   },
   "hms/__init__.py": {
@@ -30,21 +30,21 @@
     "semantic_hash": ""
   },
   "hms/config.py": {
-    "mtime": 1796039390.1363504,
-    "seen": 1796479965.5922408,
-    "ast_hash": "6e100a018a6203e71a9c68719af13b75",
+    "mtime": 1796755483.8376894,
+    "seen": 1796759422.5375218,
+    "ast_hash": "63eeede9129b80d548f7ac1a519fcc67",
     "semantic_hash": ""
   },
   "hms/db.py": {
-    "mtime": 1796476652.039373,
-    "seen": 1796479965.5922408,
-    "ast_hash": "996f11410d21a9ccc06089b77ccd0cff",
+    "mtime": 1796756876.3375292,
+    "seen": 1796759422.5375218,
+    "ast_hash": "2f7ea9f8130ba9e03d614a09a23e44b5",
     "semantic_hash": ""
   },
   "hms/demo_data.py": {
-    "mtime": 1796477341.613845,
-    "seen": 1796479965.5922408,
-    "ast_hash": "a9f89fd163b6c1c274b4a1395f0d0a75",
+    "mtime": 1796756708.555382,
+    "seen": 1796759422.5375218,
+    "ast_hash": "5f235351229a411e1bd5519946f79cbe",
     "semantic_hash": ""
   },
   "hms/errors.py": {
@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "hms/ml/inference.py": {
-    "mtime": 1796392062.9222825,
-    "seen": 1796479965.5922408,
-    "ast_hash": "1c2304f8f3c3347605a353547284e67e",
+    "mtime": 1796736057.8841014,
+    "seen": 1796759422.5375218,
+    "ast_hash": "abe29722b3ccf6645c28f509f059b3a4",
     "semantic_hash": ""
   },
   "hms/ml/specs.py": {
@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "hms/services/access.py": {
-    "mtime": 1796300268.9644728,
-    "seen": 1796479965.5922408,
-    "ast_hash": "727cad6442f7d79f72eda636f802184e",
+    "mtime": 1796756781.9683037,
+    "seen": 1796759422.5375218,
+    "ast_hash": "a81abc54b0408416d0228f6dc78dfdb7",
     "semantic_hash": ""
   },
   "hms/services/accounts.py": {
@@ -132,39 +132,39 @@
     "semantic_hash": ""
   },
   "hms/services/appointments.py": {
-    "mtime": 1796479022.400781,
-    "seen": 1796479965.5922408,
-    "ast_hash": "42530cea3b4de85ea779d7abeea28703",
+    "mtime": 1796757997.3615215,
+    "seen": 1796759422.5375218,
+    "ast_hash": "12272faca0d19f7ce08ffd61cba7f0ea",
     "semantic_hash": ""
   },
   "hms/services/auth.py": {
-    "mtime": 1796039378.0822995,
-    "seen": 1796479965.5922408,
-    "ast_hash": "ebc5a32e1b5129f76b328213f7661125",
+    "mtime": 1796755491.5155704,
+    "seen": 1796759422.5375218,
+    "ast_hash": "14223114367c01ceb1da27eb4f40bab6",
     "semantic_hash": ""
   },
   "hms/services/clinical.py": {
-    "mtime": 1796477255.9043326,
-    "seen": 1796479965.5922408,
-    "ast_hash": "6eae72f8d076811e69668db983fa88ca",
+    "mtime": 1796757287.2650454,
+    "seen": 1796759422.5375218,
+    "ast_hash": "7f899cb09fb707b17c23b2ec14eab0d0",
     "semantic_hash": ""
   },
   "hms/services/diagnostic_ai.py": {
-    "mtime": 1796392286.875026,
-    "seen": 1796479965.5922408,
-    "ast_hash": "58698b5377ab6156ce68bd11f713eb29",
+    "mtime": 1796755775.0609875,
+    "seen": 1796759422.5375218,
+    "ast_hash": "1719c9e5ac12c31c378f12488f0a2c29",
     "semantic_hash": ""
   },
   "hms/services/diagnostics.py": {
-    "mtime": 1796461905.783639,
-    "seen": 1796479965.5922408,
-    "ast_hash": "243e0e65026fedc0bc91024ef1c5ddac",
+    "mtime": 1796733401.5932279,
+    "seen": 1796759422.5375218,
+    "ast_hash": "ee2eb774aa20d18df5131dfcdd2454dd",
     "semantic_hash": ""
   },
   "hms/services/directory.py": {
-    "mtime": 1796477547.6509066,
-    "seen": 1796479965.5922408,
-    "ast_hash": "e27ae14cb8caec0c6aa4814a67407e5e",
+    "mtime": 1796759268.361754,
+    "seen": 1796759422.5375218,
+    "ast_hash": "9eead4be6c50be103b4321fbae30eb0a",
     "semantic_hash": ""
   },
   "hms/services/handovers.py": {
@@ -174,15 +174,15 @@
     "semantic_hash": ""
   },
   "hms/services/health.py": {
-    "mtime": 1794834117.092141,
-    "seen": 1796479965.5922408,
-    "ast_hash": "0c95dc9b1826402165557c7c21aa412c",
+    "mtime": 1796755688.0509257,
+    "seen": 1796759422.5375218,
+    "ast_hash": "4bf145b2226997cbf6132425b2fe7ff0",
     "semantic_hash": ""
   },
   "hms/services/medication.py": {
-    "mtime": 1796043124.6813655,
-    "seen": 1796479965.5922408,
-    "ast_hash": "3a43d9e946f366b2c6031edb19b1492c",
+    "mtime": 1796756761.7864401,
+    "seen": 1796759422.5375218,
+    "ast_hash": "01c20da6944993edd04739344892e764",
     "semantic_hash": ""
   },
   "hms/services/notifications.py": {
@@ -192,15 +192,15 @@
     "semantic_hash": ""
   },
   "hms/services/nursing.py": {
-    "mtime": 1796477549.4742308,
-    "seen": 1796479965.5922408,
-    "ast_hash": "14d0b1a177dbc26dd40c20b235bfee01",
+    "mtime": 1796757340.6691098,
+    "seen": 1796759422.5375218,
+    "ast_hash": "ac43294c3563adecbffeb6af6c4bacb1",
     "semantic_hash": ""
   },
   "hms/services/operations.py": {
-    "mtime": 1796477253.9316761,
-    "seen": 1796479965.5922408,
-    "ast_hash": "ad04783e9099a165d072f18ed4e8a34d",
+    "mtime": 1796758555.8010561,
+    "seen": 1796759422.5375218,
+    "ast_hash": "1804a7416e559aa8cdadd7fb05161e1c",
     "semantic_hash": ""
   },
   "hms/services/reports.py": {
@@ -210,15 +210,15 @@
     "semantic_hash": ""
   },
   "hms/services/scribe.py": {
-    "mtime": 1796477225.9910812,
-    "seen": 1796479965.5922408,
-    "ast_hash": "cf2f631ec5af64f544f8866f03ccdc07",
+    "mtime": 1796755493.5130785,
+    "seen": 1796759422.5375218,
+    "ast_hash": "e64c97600aad45d4cf4bfb3b6427abc4",
     "semantic_hash": ""
   },
   "hms/services/sensitivity.py": {
-    "mtime": 1796048419.628961,
-    "seen": 1796479965.5922408,
-    "ast_hash": "753cee90498a82f05e30708c1a51ce00",
+    "mtime": 1796755488.9801283,
+    "seen": 1796759422.5375218,
+    "ast_hash": "28d4bed802c0466d90706c49c930814c",
     "semantic_hash": ""
   },
   "hms/ui/__init__.py": {
@@ -228,9 +228,9 @@
     "semantic_hash": ""
   },
   "hms/ui/admin.py": {
-    "mtime": 1796479367.8480592,
-    "seen": 1796479965.5922408,
-    "ast_hash": "024eaaff25c77350c8e73226a6fa6d21",
+    "mtime": 1796756835.8206267,
+    "seen": 1796759422.5375218,
+    "ast_hash": "8d349fe653cbb8636a6aa145a2976faf",
     "semantic_hash": ""
   },
   "hms/ui/common.py": {
@@ -240,9 +240,9 @@
     "semantic_hash": ""
   },
   "hms/ui/doctor.py": {
-    "mtime": 1796479092.7234805,
-    "seen": 1796479965.5922408,
-    "ast_hash": "a167c998817984500031e57a6261da8e",
+    "mtime": 1796757115.243712,
+    "seen": 1796759422.5375218,
+    "ast_hash": "9ed183554006b200b43740982d659b6a",
     "semantic_hash": ""
   },
   "hms/ui/nurse.py": {
@@ -252,9 +252,9 @@
     "semantic_hash": ""
   },
   "hms/ui/patient.py": {
-    "mtime": 1796479135.1378157,
-    "seen": 1796479965.5922408,
-    "ast_hash": "1ad601c8b585a9d584ebd935af6e5ecf",
+    "mtime": 1796757020.7340581,
+    "seen": 1796759422.5375218,
+    "ast_hash": "215b7b8d42fca8a670ccb819845ddb5b",
     "semantic_hash": ""
   },
   "tests/conftest.py": {
@@ -264,9 +264,9 @@
     "semantic_hash": ""
   },
   "tests/test_access.py": {
-    "mtime": 1793729725.0843654,
-    "seen": 1796479965.5922408,
-    "ast_hash": "37d8e7d0e38d5accb4d1bdd181bb4b9a",
+    "mtime": 1796756962.9551435,
+    "seen": 1796759422.5375218,
+    "ast_hash": "a71d5edf8f78709fc3a0e37575854076",
     "semantic_hash": ""
   },
   "tests/test_access_migration.py": {
@@ -276,15 +276,15 @@
     "semantic_hash": ""
   },
   "tests/test_accounts.py": {
-    "mtime": 1796300482.5198286,
-    "seen": 1796479965.5922408,
-    "ast_hash": "18e09fd26bd76fa5033313fbc8c782b2",
+    "mtime": 1796756930.8491518,
+    "seen": 1796759422.5375218,
+    "ast_hash": "9c51b4091f38947ec1f4ffd04c412e18",
     "semantic_hash": ""
   },
   "tests/test_appointments.py": {
-    "mtime": 1794835005.2903233,
-    "seen": 1796479965.5932384,
-    "ast_hash": "38891b1cd1f38040c4e547c91777ee7d",
+    "mtime": 1796757404.6556883,
+    "seen": 1796759422.5375218,
+    "ast_hash": "aa56339b6c59575b266103b723586f8f",
     "semantic_hash": ""
   },
   "tests/test_auth.py": {
@@ -300,15 +300,15 @@
     "semantic_hash": ""
   },
   "tests/test_emergency_transfers.py": {
-    "mtime": 1796300484.4706306,
-    "seen": 1796479965.5932384,
-    "ast_hash": "e5f8e2bae8fb5688f5fa91a6c2a3d7e4",
+    "mtime": 1796756964.6129014,
+    "seen": 1796759422.5375218,
+    "ast_hash": "bae9c5729a1c46c33fc055ed1f528b2e",
     "semantic_hash": ""
   },
   "tests/test_facilities_availability.py": {
-    "mtime": 1793043849.9259565,
-    "seen": 1796479965.5932384,
-    "ast_hash": "3adf34863c9340f239de1a8572241c0e",
+    "mtime": 1796759447.4598541,
+    "seen": 1796759901.1115887,
+    "ast_hash": "613556530116b3e5d3bfe8ddb5b32f82",
     "semantic_hash": ""
   },
   "tests/test_ml_scaffolds.py": {
@@ -318,9 +318,9 @@
     "semantic_hash": ""
   },
   "tests/test_nursing.py": {
-    "mtime": 1794834142.6109016,
-    "seen": 1796479965.5932384,
-    "ast_hash": "ca01aec173566713591fe1d19201591d",
+    "mtime": 1796757406.4555662,
+    "seen": 1796759422.5375218,
+    "ast_hash": "1b45501c3300cee8201dfae35bff634b",
     "semantic_hash": ""
   },
   "tests/test_nursing_phase3.py": {
@@ -336,9 +336,9 @@
     "semantic_hash": ""
   },
   "tests/test_remaining_workflows.py": {
-    "mtime": 1796392391.9932117,
-    "seen": 1796479965.5932384,
-    "ast_hash": "74bfe167f4e01c82938daff81395b9a0",
+    "mtime": 1796759124.737321,
+    "seen": 1796759422.5375218,
+    "ast_hash": "ccd5e7bdc39e09cffc5e56772e1fa7db",
     "semantic_hash": ""
   },
   "tests/test_reports.py": {
@@ -426,9 +426,9 @@
     "semantic_hash": ""
   },
   "docs/DIAGNOSTIC_AI_INTEGRATION.md": {
-    "mtime": 1796392432.1362882,
-    "seen": 1796479965.5932384,
-    "ast_hash": "bd3117f952c32fc4d17fa4cda198908d",
+    "mtime": 1796737124.4458838,
+    "seen": 1796759422.5375218,
+    "ast_hash": "601bf6969817ef5bda54724b2b25ea4c",
     "semantic_hash": ""
   },
   "docs/FEATURE_GAPS.md": {
@@ -462,9 +462,9 @@
     "semantic_hash": ""
   },
   "requirements-ml.txt": {
-    "mtime": 1796391456.1703556,
-    "seen": 1796479965.5932384,
-    "ast_hash": "813500f5f7fe8a9915077979fc81f35c",
+    "mtime": 1796735457.5122783,
+    "seen": 1796759422.5375218,
+    "ast_hash": "c3fdd419b8efbadcedd262b0dc534d20",
     "semantic_hash": ""
   },
   "requirements.txt": {
@@ -477,6 +477,60 @@
     "mtime": 1796480242.1119654,
     "seen": 1796480261.5126545,
     "ast_hash": "0097881a19958438ccb5b2d566425a25",
+    "semantic_hash": ""
+  },
+  "ML-model/Lung/compare_lung_models.py": {
+    "mtime": 1796667664.7540104,
+    "seen": 1796759422.5375218,
+    "ast_hash": "92ab7ab0508ea0be3f6c0b0509146055",
+    "semantic_hash": ""
+  },
+  "ML-model/diabitic/sensitivity_threshold_test_metrics.json": {
+    "mtime": 1796720004.9699612,
+    "seen": 1796759422.5375218,
+    "ast_hash": "a7638376324c6db209d7fb4456f0b32f",
+    "semantic_hash": ""
+  },
+  "ML-model/diabitic/test_metrics.json": {
+    "mtime": 1796720004.5638068,
+    "seen": 1796759422.5375218,
+    "ast_hash": "de22a3d7540a22c16a4aca9ff00bf711",
+    "semantic_hash": ""
+  },
+  "HMS_CODEBASE_DEPENDENCY_MAP.md": {
+    "mtime": 1796489582.3738372,
+    "seen": 1796759422.5375218,
+    "ast_hash": "03ef53a69f39310be794a30164d6bd22",
+    "semantic_hash": ""
+  },
+  "HMS_CODEBASE_FILE_INDEX.md": {
+    "mtime": 1796489617.986174,
+    "seen": 1796759422.5375218,
+    "ast_hash": "33aa09fa2eab40eaba56554894e06f1d",
+    "semantic_hash": ""
+  },
+  "HMS_CODEBASE_KNOWLEDGE_GRAPH.md": {
+    "mtime": 1796489523.4904218,
+    "seen": 1796759422.5375218,
+    "ast_hash": "50dc3fedff9102542a1bf7789d839d22",
+    "semantic_hash": ""
+  },
+  "HMS_CODEBASE_LEARNING_ROADMAP.md": {
+    "mtime": 1796489550.5985816,
+    "seen": 1796759422.5375218,
+    "ast_hash": "d64f80563bb99d0561e13d3947ad191a",
+    "semantic_hash": ""
+  },
+  "docs/ML_MODEL_MIGRATION_REPORT.md": {
+    "mtime": 1796737124.4289715,
+    "seen": 1796759422.5375218,
+    "ast_hash": "71464d7d1a419d064aa5f1bf523ac204",
+    "semantic_hash": ""
+  },
+  "docs/PHASE2_AUDIT_CORRECTIONS.md": {
+    "mtime": 1796759954.9477592,
+    "seen": 1796759962.3305888,
+    "ast_hash": "d563faad659101dc6d2f7c503460183b",
     "semantic_hash": ""
   }
 }

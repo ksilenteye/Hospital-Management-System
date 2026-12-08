@@ -21,6 +21,16 @@ DIABETES_COLUMNS = (
 )
 
 
+DIABETES_THRESHOLDS = {
+    "diabetes_hist_gradient_boosting_default": 0.5,
+    "diabetes_f2_optimized": 0.15713579648691908,
+}
+
+
+def _diabetes_pipeline(loaded):
+    return loaded["pipeline"] if isinstance(loaded, dict) and "pipeline" in loaded else loaded
+
+
 def artifact_path(model) -> Path:
     project_root = Path(__file__).resolve().parents[2]
     configured_root = os.getenv("HMS_MODEL_DIR")
@@ -81,28 +91,47 @@ def validate_diabetes_features(features: dict[str, Any]) -> dict[str, Any]:
             if value.is_integer() and key in {"age", "hypertension", "heart_disease"}:
                 value = int(value)
         cleaned[key] = value
-    if cleaned["gender"] not in {"Female", "Male"}:
-        raise ValidationError("The supplied training notebook supports only Female and Male gender categories.")
-    if cleaned["smoking_history"] not in {"current", "non-smoker", "past_smoker"}:
-        raise ValidationError("Smoking history must match the notebook categories: current, non-smoker, past_smoker.")
+    if cleaned["gender"] not in {"Female", "Male", "Other"}:
+        raise ValidationError("Gender must match a training category: Female, Male, or Other.")
+    smoking_aliases = {"Not recorded": "No Info", "non-smoker": "never", "past_smoker": "former"}
+    cleaned["smoking_history"] = smoking_aliases.get(cleaned["smoking_history"], cleaned["smoking_history"])
+    if cleaned["smoking_history"] not in {"No Info", "current", "ever", "former", "never", "not current"}:
+        raise ValidationError("Smoking history must match a training category: No Info, current, ever, former, never, or not current.")
     return cleaned
 
 
 def preprocess_image(image_bytes: bytes, model_key: str) -> np.ndarray:
+    if model_key == "brain_tumor_effnetb0":
+        ok, message = assess_brain_mri_image(image_bytes)
+        if not ok:
+            raise ValidationError(message)
+    elif model_key in {"lung_resnet50", "lung_efficientnetv2_l"}:
+        ok, message = assess_lung_xray_image(image_bytes)
+        if not ok:
+            raise ValidationError(message)
     try:
         with Image.open(__import__("io").BytesIO(image_bytes)) as source:
             source.verify()
         with Image.open(__import__("io").BytesIO(image_bytes)) as source:
-            image = source.convert("RGB").resize(
-                (256, 256) if model_key == "lung_mobilenet" else (224, 224),
-                resample=Image.Resampling.NEAREST,
-            )
-            arr = np.asarray(image, dtype=np.float32)
+            image = source.convert("RGB")
+            if model_key == "brain_tumor_effnetb0":
+                # Training notebook used OpenCV BGR images and unscaled 0..255 values.
+                image = image.resize((150, 150), resample=Image.Resampling.BILINEAR)
+                arr = np.asarray(image, dtype=np.float32)[:, :, ::-1].copy()
+            else:
+                size = {"lung_mobilenet": 256, "lung_resnet50": 320,
+                        "lung_efficientnetv2_l": 320}.get(model_key, 224)
+                image = image.resize((size, size), resample=Image.Resampling.BILINEAR)
+                arr = np.asarray(image, dtype=np.float32)
     except Exception as exc:
         raise ValidationError("The diagnostic image is corrupt or cannot be decoded.") from exc
     if arr.ndim != 3 or arr.shape[2] != 3 or not arr.size:
         raise ValidationError("The diagnostic image must decode as a non-empty RGB image.")
-    if model_key == "lung_mobilenet":
+    if model_key in {"lung_resnet50", "lung_efficientnetv2_l"}:
+        mean = np.array([0.49495694] * 3, dtype=np.float32)
+        std = np.array([0.24466455] * 3, dtype=np.float32)
+        arr = (arr / 255.0 - mean) / std
+    elif model_key == "lung_mobilenet":
         # Notebook enhance_image: addWeighted(image,1.5,image,-0.5) is identity,
         # then apply the supplied 3x3 sharpen kernel and brighten channel index 2.
         kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], dtype=np.float32)
@@ -115,7 +144,95 @@ def preprocess_image(image_bytes: bytes, model_key: str) -> np.ndarray:
                     sharpened += weight * padded[row:row + arr.shape[0], col:col + arr.shape[1], :]
         arr = np.clip(sharpened, 0, 255)
         arr[:, :, 2] = np.clip(arr[:, :, 2] * 1.25, 0, 255)
+    if model_key == "brain_tumor_effnetb0":
+        return np.expand_dims(arr, axis=0)
     return np.expand_dims(arr / 255.0, axis=0)
+
+
+def assess_brain_mri_image(image_bytes: bytes) -> tuple[bool, str]:
+    """Conservative format/content sanity screen, not a trained modality detector.
+
+    The brain model was trained on square, mostly grayscale MRI slices with dark
+    scan backgrounds. Obvious color photographs, non-square uploads, and images
+    without a dark scan border are held for replacement. This cannot prove that
+    an image is an MRI or reliably catch every out-of-domain image.
+    """
+    try:
+        with Image.open(__import__("io").BytesIO(image_bytes)) as src:
+            image_format = src.format
+            src.verify()
+        with Image.open(__import__("io").BytesIO(image_bytes)) as src:
+            rgb = np.asarray(src.convert("RGB").resize((160, 160), Image.Resampling.BILINEAR), dtype=np.float32)
+    except Exception:
+        return False, "This file is not a readable image. Upload a brain MRI image as PNG or JPEG."
+    if len(image_bytes) > 15 * 1024 * 1024:
+        return False, "Image is too large for the brain MRI analyzer. Upload a smaller PNG or JPEG image."
+    if image_format not in {"PNG", "JPEG"}:
+        return False, "Unsupported image format. For this brain MRI analyzer, upload a PNG or JPEG scan image."
+    aspect = rgb.shape[1] / max(1, rgb.shape[0])
+    if not 0.70 <= aspect <= 1.43:
+        return False, "This image shape does not match the square brain MRI slices expected by this analyzer. Upload a brain MRI slice, not a photo or document."
+    channel_spread = np.mean(np.max(rgb, axis=2) - np.min(rgb, axis=2))
+    if channel_spread > 24:
+        return False, "This looks like a color photograph rather than the grayscale brain MRI images expected by this analyzer. Upload a brain MRI scan image."
+    gray = rgb.mean(axis=2)
+    h, w = gray.shape
+    corner = np.concatenate([gray[:24, :24].ravel(), gray[:24, -24:].ravel(),
+                             gray[-24:, :24].ravel(), gray[-24:, -24:].ravel()])
+    center = gray[h//4:3*h//4, w//4:3*w//4]
+    dark_corner_fraction = float(np.mean(corner < 45))
+    if dark_corner_fraction < 0.35 or float(np.median(corner)) >= float(np.median(center)) * 0.85:
+        return False, "The image does not show the dark scan background expected for this brain MRI model. Check that you selected an MRI slice, not another body image or a screenshot."
+    return True, "Image passed the basic brain MRI format screen. This screen is not a reliable modality classifier; verify the scan before proceeding."
+
+
+def assess_lung_xray_image(image_bytes: bytes) -> tuple[bool, str]:
+    """Conservative chest X-ray sanity screen; not a trained modality detector."""
+    try:
+        with Image.open(__import__("io").BytesIO(image_bytes)) as src:
+            image_format = src.format
+            src.verify()
+        with Image.open(__import__("io").BytesIO(image_bytes)) as src:
+            rgb = np.asarray(src.convert("RGB").resize((160, 160), Image.Resampling.BILINEAR), dtype=np.float32)
+    except Exception:
+        return False, "This file is not a readable image. Upload a chest X-ray as PNG or JPEG."
+    if image_format not in {"PNG", "JPEG"}:
+        return False, "Unsupported image format. For the lung X-ray analyzer, upload a PNG or JPEG image."
+    if len(image_bytes) > 15 * 1024 * 1024:
+        return False, "Image is too large for the lung X-ray analyzer. Upload a smaller PNG or JPEG image."
+    aspect = rgb.shape[1] / max(1, rgb.shape[0])
+    if not 0.55 <= aspect <= 1.50:
+        return False, "This image shape does not match the chest X-rays expected by the analyzer. Upload a chest X-ray, not a photo or document."
+    channel_spread = float(np.mean(np.max(rgb, axis=2) - np.min(rgb, axis=2)))
+    if channel_spread > 30:
+        return False, "This appears to be a color photograph rather than a grayscale chest X-ray. Upload a chest X-ray image."
+    gray = rgb.mean(axis=2)
+    if float(np.std(gray)) < 18 or float(np.percentile(gray, 95) - np.percentile(gray, 5)) < 45:
+        return False, "This image has too little X-ray-like grayscale contrast. Check that you selected a chest X-ray, not a blank image or unrelated picture."
+    return True, "Image passed the basic chest X-ray format screen. This screen is not a reliable modality classifier; verify the scan before proceeding."
+
+
+def _build_torch_model(model_key: str):
+    try:
+        import torch.nn as nn
+        from torchvision.models import resnet50
+    except ImportError as exc:
+        raise ValidationError("Install the optional PyTorch and torchvision packages to load this image model.") from exc
+    if model_key == "lung_resnet50":
+        model = resnet50(weights=None)
+        model.fc = nn.Linear(model.fc.in_features, 5)
+        return model
+    if model_key == "lung_efficientnetv2_l":
+        try:
+            import timm
+        except ImportError as exc:
+            raise ValidationError("Install the optional timm package to load EfficientNetV2-L.") from exc
+        # The exported comparison checkpoint uses timm's stock classifier head,
+        # not the separate custom-head notebook architecture.
+        return timm.create_model(
+            "tf_efficientnetv2_l.in21k_ft_in1k", pretrained=False, num_classes=5
+        )
+    raise ValidationError("Unknown PyTorch image model key.")
 
 
 def load_model(model):
@@ -129,16 +246,41 @@ def load_model(model):
                 raise ValidationError("Diabetes model artifact must be a joblib/pickle pipeline.")
             import joblib
             loaded = joblib.load(path)
-            classes = getattr(loaded, "classes_", None)
-            if classes is None and hasattr(loaded, "best_estimator_"):
-                classes = getattr(loaded.best_estimator_, "classes_", None)
+            pipeline = _diabetes_pipeline(loaded)
+            if hasattr(pipeline, "best_estimator_"):
+                pipeline = pipeline.best_estimator_
+            steps = getattr(pipeline, "named_steps", {})
+            classifier = steps.get("model") or steps.get("classifier")
+            classes = getattr(pipeline, "classes_", None)
+            if classes is None:
+                classes = getattr(classifier, "classes_", None)
             if classes is None or len(classes) != len(model.class_labels):
                 raise ValidationError("Diabetes artifact class count does not match the registry.")
-            pipeline = loaded.best_estimator_ if hasattr(loaded, "best_estimator_") else loaded
-            preprocessor = getattr(pipeline, "named_steps", {}).get("preprocessor")
+            preprocessor = steps.get("preprocess") or steps.get("preprocessor")
             feature_names = getattr(preprocessor, "feature_names_in_", None)
             if feature_names is None or set(feature_names) != set(DIABETES_COLUMNS):
                 raise ValidationError("Diabetes artifact input columns do not match the supplied notebook schema.")
+            return loaded
+        if suffix == ".pt":
+            import torch
+            loaded = _build_torch_model(model.model_key)
+            try:
+                checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+            except TypeError:
+                checkpoint = torch.load(path, map_location="cpu")
+            if isinstance(checkpoint, dict):
+                expected_name = {"lung_resnet50": "resnet50", "lung_efficientnetv2_l": "efficientnetv2_l"}.get(model.model_key)
+                checkpoint_name = checkpoint.get("name")
+                if checkpoint_name and checkpoint_name != expected_name:
+                    raise ValidationError("Image checkpoint model name does not match its registry key.")
+                checkpoint_classes = checkpoint.get("classes")
+                if checkpoint_classes and list(checkpoint_classes) != list(model.class_labels):
+                    raise ValidationError("Image checkpoint class order does not match its registered labels.")
+                state = checkpoint.get("model", checkpoint)
+            else:
+                state = checkpoint
+            loaded.load_state_dict(state, strict=True)
+            loaded.eval()
             return loaded
         if suffix not in {".keras", ".h5", ".hdf5"}:
             raise ValidationError("Image model artifact must be a Keras .keras/.h5/.hdf5 model.")
@@ -147,7 +289,8 @@ def load_model(model):
         output_count = int(loaded.output_shape[-1])
         if output_count != len(model.class_labels) or not model.class_labels:
             raise ValidationError("Image model output class count does not match verified registry labels.")
-        expected_size = 256 if model.model_key == "lung_mobilenet" else 224
+        expected_size = {"lung_mobilenet": 256, "brain_tumor_effnetb0": 150,
+                         "lung_efficientnetv2_l": 320}.get(model.model_key, 224)
         input_shape = loaded.input_shape
         if isinstance(input_shape, list) or len(input_shape) != 4 or tuple(input_shape[1:]) != (expected_size, expected_size, 3):
             raise ValidationError("Image artifact input shape does not match its registered preprocessing.")
@@ -159,12 +302,14 @@ def load_model(model):
 
 
 def _diabetes_feature_contributions(estimator, values: dict[str, Any]) -> tuple[dict | None, dict]:
-    pipeline = estimator.best_estimator_ if hasattr(estimator, "best_estimator_") else estimator
+    pipeline = _diabetes_pipeline(estimator)
+    pipeline = pipeline.best_estimator_ if hasattr(pipeline, "best_estimator_") else pipeline
     try:
         import pandas as pd
         frame = pd.DataFrame([{name: values[name] for name in DIABETES_COLUMNS}])
-        preprocessor = pipeline.named_steps["preprocessor"]
-        classifier = pipeline.named_steps["classifier"]
+        steps = pipeline.named_steps
+        preprocessor = steps.get("preprocess") or steps.get("preprocessor")
+        classifier = steps.get("model") or steps.get("classifier")
         transformed = preprocessor.transform(frame)
         names = list(preprocessor.get_feature_names_out())
         try:
@@ -245,7 +390,15 @@ def predict(model, *, image_bytes: bytes | None = None,
         if not image_bytes:
             raise ValidationError("The diagnostic image is missing.")
         tensor = preprocess_image(image_bytes, model.model_key)
-        raw = np.asarray(estimator.predict(tensor, verbose=0)).reshape(-1)
+        if model.model_key in {"lung_resnet50", "lung_efficientnetv2_l"}:
+            import torch
+            with torch.no_grad():
+                logits = estimator(torch.from_numpy(tensor).permute(0, 3, 1, 2).float())
+                raw = torch.softmax(logits, dim=1).cpu().numpy().reshape(-1)
+            heatmap = None
+        else:
+            raw = np.asarray(estimator.predict(tensor, verbose=0)).reshape(-1)
+            heatmap = gradcam_overlay(estimator, tensor)
         labels = model.class_labels
         if raw.size != len(labels) or not np.isfinite(raw).all():
             raise ValidationError("Model returned an invalid class-score vector.")
@@ -253,7 +406,6 @@ def predict(model, *, image_bytes: bytes | None = None,
             raise ValidationError("Model returned invalid class probabilities.")
         index = int(np.argmax(raw))
         scores = {labels[i]: float(raw[i]) for i in range(len(labels))}
-        heatmap = gradcam_overlay(estimator, tensor)
         return {
             "predicted_class": labels[index], "score": float(raw[index]), "class_scores": scores,
             "feature_contributions": None,
@@ -268,31 +420,45 @@ def predict(model, *, image_bytes: bytes | None = None,
     values = validate_diabetes_features(diabetes_features or {})
     import pandas as pd
     frame = pd.DataFrame([{name: values[name] for name in DIABETES_COLUMNS}])
-    raw_class = estimator.predict(frame)[0]
-    classes = list(getattr(estimator, "classes_", []))
-    if not classes and hasattr(estimator, "best_estimator_"):
-        classes = list(getattr(estimator.best_estimator_, "classes_", []))
-    scores = None
-    score = None
-    if hasattr(estimator, "predict_proba"):
-        probabilities = np.asarray(estimator.predict_proba(frame)).reshape(-1)
-        if classes and len(classes) == len(probabilities):
-            scores = {str(label): float(prob) for label, prob in zip(classes, probabilities)}
-            score = float(probabilities[list(classes).index(raw_class)])
+    pipeline = _diabetes_pipeline(estimator)
+    if hasattr(pipeline, "best_estimator_"):
+        pipeline = pipeline.best_estimator_
+    classes = list(getattr(pipeline, "classes_", []))
+    if not classes:
+        steps = getattr(pipeline, "named_steps", {})
+        classifier = steps.get("model") or steps.get("classifier")
+        classes = list(getattr(classifier, "classes_", []))
+    if not hasattr(pipeline, "predict_proba"):
+        raise ValidationError("Diabetes model artifact must provide class probabilities for its registered threshold.")
+    probabilities = np.asarray(pipeline.predict_proba(frame)).reshape(-1)
+    if not classes or len(classes) != len(probabilities):
+        raise ValidationError("Diabetes model returned an invalid probability schema.")
+    scores = {str(label): float(prob) for label, prob in zip(classes, probabilities)}
+    positive_index = list(classes).index(1) if 1 in classes else list(classes).index("1")
+    score = float(probabilities[positive_index])
+    threshold = DIABETES_THRESHOLDS.get(model.model_key, 0.5)
+    raw_class = 1 if score >= threshold else 0
     contributions, attribution = _diabetes_feature_contributions(estimator, values)
     return {
-        "predicted_class": str(raw_class), "score": score, "class_scores": scores,
+        "predicted_class": "Dataset class 1 flag" if raw_class == 1 else "Dataset class 0 flag",
+        "score": score, "class_scores": scores,
         "feature_contributions": contributions,
         "explanation_metadata": {"method": "bounded output explanation", "attribution": attribution,
                                  "causal": False},
-        "model_output_metadata": {"input_features": values, "preprocessing": model.preprocessing_version},
+        "model_output_metadata": {"input_features": values, "preprocessing": model.preprocessing_version,
+                                  "decision_threshold": threshold,
+                                  "threshold_policy": "research operating point; not a diagnosis"},
     }
 
 
 def explain_prediction(model, prediction: dict[str, Any]) -> str:
     label = prediction["predicted_class"]
     score = prediction.get("score")
-    score_text = f" The model score for this class is {score:.3f}." if score is not None else ""
+    if score is not None and model.input_type == "tabular":
+        threshold = prediction.get("model_output_metadata", {}).get("decision_threshold", 0.5)
+        score_text = f" Dataset class 1 probability is {score:.3f}; this model uses threshold {threshold:.3f}."
+    else:
+        score_text = f" The model score for this class is {score:.3f}." if score is not None else ""
     if prediction.get("feature_contributions"):
         ranked = sorted(prediction["feature_contributions"].items(),
                         key=lambda item: abs(item[1]), reverse=True)[:4]

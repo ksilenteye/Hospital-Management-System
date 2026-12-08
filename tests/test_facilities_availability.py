@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
-from hms.errors import ValidationError
+from hms.errors import PermissionDenied, ValidationError
 from hms.models import DoctorAttendance, DoctorAvailability, DoctorSchedule, FacilityStatus, FacilityType, RequestStatus
 from hms.services.directory import (
     add_schedule,
@@ -30,14 +30,14 @@ def _scheduled_doctor(ctx):
     amrita = create_facility(session, ctx["admin"], name="amrita", facility_type=FacilityType.HOSPITAL)
     workplace = affiliate_doctor(session, user=ctx["doctor_user"], doctor_id=ctx["doctor"].id,
                                 facility_id=amrita.id)
-    schedule = add_schedule(session, ctx["doctor_user"], workplace.id, 1, 64, 120)
+    schedule = add_schedule(session, ctx["admin"], workplace.id, 1, 64, 120)
     checkin_local = datetime(2026, 10, 27, 0, 55, tzinfo=LOCAL)
     session.add(DoctorAttendance(
         doctor_id=ctx["doctor"].id,
         workplace_id=workplace.id,
         check_in_at=checkin_local.astimezone(timezone.utc).replace(tzinfo=None),
     ))
-    set_manual_availability(session, ctx["doctor_user"], workplace.id, True)
+    set_manual_availability(session, ctx["admin"], workplace.id, True)
     session.flush()
     return workplace, schedule
 
@@ -47,6 +47,13 @@ def test_admin_creates_facility(ctx):
     fac = create_facility(session, ctx["admin"], name="Clinic A", facility_type=FacilityType.CLINIC)
     assert fac.status == FacilityStatus.ACTIVE
     assert fac.facility_code.startswith("FAC-")
+
+
+def test_doctor_cannot_change_management_owned_schedule(ctx):
+    workplace = affiliate_doctor(session=ctx["session"], user=ctx["admin"],
+        doctor_id=ctx["doctor"].id, facility_id=ctx["hospital"].id, as_admin=True)
+    with pytest.raises(PermissionDenied):
+        add_schedule(ctx["session"], ctx["doctor_user"], workplace.id, 1, 9 * 60, 17 * 60)
 
 
 def test_doctor_facility_request_requires_admin(ctx):
@@ -65,21 +72,32 @@ def test_multiple_workplaces_and_availability_isolation(ctx):
     other = create_facility(session, ctx["admin"], name="Clinic B", facility_type=FacilityType.CLINIC)
     wp1 = affiliate_doctor(session, user=ctx["doctor_user"], doctor_id=ctx["doctor"].id, facility_id=ctx["hospital"].id)
     wp2 = affiliate_doctor(session, user=ctx["doctor_user"], doctor_id=ctx["doctor"].id, facility_id=other.id)
-    weekday = datetime.now().astimezone().weekday()
-    add_schedule(session, ctx["doctor_user"], wp1.id, weekday, 0, 24 * 60)
-    add_schedule(session, ctx["doctor_user"], wp2.id, weekday, 0, 24 * 60)
+    add_schedule(session, ctx["admin"], wp1.id, 1, 0, 24 * 60)
+    add_schedule(session, ctx["admin"], wp2.id, 2, 0, 24 * 60)
     check_in(session, ctx["doctor_user"], wp1.id)
-    set_manual_availability(session, ctx["doctor_user"], wp1.id, True)
-    set_manual_availability(session, ctx["doctor_user"], wp2.id, True)
-    now = datetime.now().astimezone()
-    assert is_currently_available(session, ctx["doctor"].id, wp1.id, now)
-    assert not is_currently_available(session, ctx["doctor"].id, wp2.id, now)
     check_in(session, ctx["doctor_user"], wp2.id)
-    now = datetime.now().astimezone()
-    assert is_currently_available(session, ctx["doctor"].id, wp2.id, now)
-    set_manual_availability(session, ctx["doctor_user"], wp1.id, False)
-    assert not is_currently_available(session, ctx["doctor"].id, wp1.id, now)
-    assert is_currently_available(session, ctx["doctor"].id, wp2.id, now)
+    set_manual_availability(session, ctx["admin"], wp1.id, True)
+    set_manual_availability(session, ctx["admin"], wp2.id, True)
+    assert availability_decision(session, ctx["doctor"].id, wp1.id, TUESDAY_0107).available
+    assert not availability_decision(session, ctx["doctor"].id, wp2.id, TUESDAY_0107).available
+    wednesday = TUESDAY_0107 + timedelta(days=1)
+    assert availability_decision(session, ctx["doctor"].id, wp2.id, wednesday).available
+    assert not availability_decision(session, ctx["doctor"].id, wp1.id, wednesday).available
+    set_manual_availability(session, ctx["admin"], wp1.id, False)
+    assert not availability_decision(session, ctx["doctor"].id, wp1.id, TUESDAY_0107).available
+    assert availability_decision(session, ctx["doctor"].id, wp2.id, wednesday).available
+
+
+def test_overlapping_doctor_workplace_schedules_are_rejected(ctx):
+    session = ctx["session"]
+    other = create_facility(session, ctx["admin"], name="Clinic C", facility_type=FacilityType.CLINIC)
+    wp1 = affiliate_doctor(session, user=ctx["admin"], doctor_id=ctx["doctor"].id,
+                           facility_id=ctx["hospital"].id, as_admin=True)
+    wp2 = affiliate_doctor(session, user=ctx["admin"], doctor_id=ctx["doctor"].id,
+                           facility_id=other.id, as_admin=True)
+    add_schedule(session, ctx["admin"], wp1.id, 1, 9 * 60, 12 * 60)
+    with pytest.raises(ValidationError, match="cannot overlap"):
+        add_schedule(session, ctx["admin"], wp2.id, 1, 11 * 60, 14 * 60)
 
 
 def test_tuesday_0107_is_available_from_selected_workplace_state(ctx):
@@ -138,11 +156,11 @@ def test_weekday_manual_attendance_and_status_reasons(ctx):
     assert "Not checked in at this workplace" in no_checkin.reasons
 
     attendance.check_out_at = None
-    set_manual_availability(session, ctx["doctor_user"], workplace.id, False)
+    set_manual_availability(session, ctx["admin"], workplace.id, False)
     manual_off = availability_decision(session, ctx["doctor"].id, workplace.id, TUESDAY_0107)
     assert "Manual availability disabled" in manual_off.reasons
 
-    set_manual_availability(session, ctx["doctor_user"], workplace.id, True)
+    set_manual_availability(session, ctx["admin"], workplace.id, True)
     schedule.is_cancelled = True
     cancelled = availability_decision(session, ctx["doctor"].id, workplace.id, TUESDAY_0107)
     assert "Schedule cancelled" in cancelled.reasons
@@ -158,8 +176,7 @@ def test_attendance_and_manual_state_are_workplace_specific(ctx):
     other_facility = create_facility(session, ctx["admin"], name="Clinic Availability", facility_type=FacilityType.CLINIC)
     wp2 = affiliate_doctor(session, user=ctx["doctor_user"], doctor_id=ctx["doctor"].id,
                            facility_id=other_facility.id)
-    add_schedule(session, ctx["doctor_user"], wp2.id, 1, 64, 120)
-    set_manual_availability(session, ctx["doctor_user"], wp2.id, True)
+    set_manual_availability(session, ctx["admin"], wp2.id, True)
     result = availability_decision(session, ctx["doctor"].id, wp2.id, TUESDAY_0107)
     assert not result.available
     assert "Not checked in at this workplace" in result.reasons
@@ -170,4 +187,4 @@ def test_overnight_schedule_is_not_supported(ctx):
     workplace = affiliate_doctor(ctx["session"], user=ctx["doctor_user"], doctor_id=ctx["doctor"].id,
                                  facility_id=ctx["hospital"].id)
     with pytest.raises(ValidationError):
-        add_schedule(ctx["session"], ctx["doctor_user"], workplace.id, 1, 22 * 60, 2 * 60)
+        add_schedule(ctx["session"], ctx["admin"], workplace.id, 1, 22 * 60, 2 * 60)

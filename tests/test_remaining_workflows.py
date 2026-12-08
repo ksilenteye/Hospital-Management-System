@@ -7,7 +7,7 @@ from hms.errors import PermissionDenied, ValidationError
 from hms.models import (
     Admission, AdmissionHistory, Appointment, DoctorPatientAccess, DoctorWorkplace,
     DiagnosticBooking, DiagnosticResult, DoctorSchedule, DoctorScheduleException,
-    FacilityRoom, MedicalReport,
+    FacilityRoom, MedicalReport, User,
 )
 from hms.services import appointments as appointments_svc
 from hms.services import directory as directory_svc
@@ -15,6 +15,7 @@ from hms.services import operations as ops
 from hms.services import scribe as scribe_svc
 from hms.services import sensitivity as sensitivity_svc
 from hms.services import clinical as clinical_svc
+from hms.services.auth import register_patient
 
 
 def _encounter(session, ctx, status="in_progress"):
@@ -38,13 +39,13 @@ def test_calendar_schedule_templates_date_overrides_and_patient_slot_duration(se
     session.flush()
     monday = date.today() + timedelta(days=(7 - date.today().weekday()) % 7 or 7)
     directory_svc.replace_weekly_schedules(
-        session, ctx["doctor_user"], workplace.id, [0, 2], 9 * 60, 17 * 60, 20
+        session, ctx["admin"], workplace.id, [0, 2], 9 * 60, 17 * 60, 20
     )
     weekly = directory_svc.schedule_windows_for_date(session, ctx["doctor"].id, workplace.id, monday)
     assert len(weekly) == 1 and weekly[0].slot_duration_minutes == 20
 
     directory_svc.set_schedule_exception(
-        session, ctx["doctor_user"], workplace.id, monday,
+        session, ctx["admin"], workplace.id, monday,
         available=True, start_minute=10 * 60, end_minute=12 * 60,
         slot_duration_minutes=15, note="one-off shorter clinic",
     )
@@ -63,12 +64,12 @@ def test_calendar_schedule_templates_date_overrides_and_patient_slot_duration(se
         )
     with pytest.raises(ValidationError, match="already has a booking"):
         directory_svc.set_schedule_exception(
-            session, ctx["doctor_user"], workplace.id, monday, available=False, note="absence"
+            session, ctx["admin"], workplace.id, monday, available=False, note="absence"
         )
 
     closed_date = monday + timedelta(days=1)
     directory_svc.set_schedule_exception(
-        session, ctx["doctor_user"], workplace.id, closed_date, available=False, note="not working"
+        session, ctx["admin"], workplace.id, closed_date, available=False, note="not working"
     )
     assert directory_svc.schedule_windows_for_date(session, ctx["doctor"].id, workplace.id, closed_date) == []
 
@@ -125,14 +126,21 @@ def test_diagnostic_referral_slot_capacity_result_verification_release(session, 
         ops.book_diagnostic(session, ctx["patient_user"], slot.id)
     booking = ops.book_diagnostic(session, ctx["patient_user"], slot.id, referral.id)
     assert slot.reserved_count == 1
+    other_patient = register_patient(session, email="other.patient@test.local",
+        password="OtherPatient123!", full_name="Other Synthetic Patient", phone="5552222")
+    _relationship(session, {"doctor": ctx["doctor"], "patient": other_patient})
+    other_referral = ops.issue_diagnostic_referral(session, ctx["doctor_user"], other_patient.id,
+        service.id, "Synthetic capacity check")
     with pytest.raises(ValidationError, match="full"):
-        ops.book_diagnostic(session, ctx["patient_user"], slot.id, referral.id)
+        ops.book_diagnostic(session, session.get(User, other_patient.user_id), slot.id, other_referral.id)
     from hms.services import diagnostics
     diagnostics.update_booking_status(session, ctx["admin"], booking.id, "checked_in")
     diagnostics.update_booking_status(session, ctx["admin"], booking.id, "in_progress")
     diagnostics.update_booking_status(session, ctx["admin"], booking.id, "completed")
     result = ops.submit_diagnostic_result(session, ctx["admin"], booking.id, "Synthetic lab result")
     assert result.status == "pending_verification"
+    from hms.services import diagnostics
+    assert diagnostics.patient_results(session, ctx["patient_user"])[0][2] == result
     with pytest.raises(PermissionDenied):
         ops.verify_diagnostic_result(session, ctx["doctor2_user"], result.id)
     diagnostics.grant_result_access(session, ctx["patient_user"], ctx["doctor"].id, result.id, "7 days")
@@ -206,6 +214,7 @@ def test_diagnostic_result_versions_and_ai_access_revocation(session, ctx, monke
     analysis, prediction = diagnostic_ai.run_analysis(
         session, ctx["settings"], ctx["doctor_user"], result.id, model.model_key, predictor=predictor)
     assert analysis.status == "completed"
+    assert analysis.input_metadata["model_version"] == "synthetic-test-model"
     assert prediction.predicted_class == "0"
     assert diagnostic_ai.read_prediction_heatmap(
         session, ctx["settings"], ctx["doctor_user"], analysis.id,
@@ -215,6 +224,10 @@ def test_diagnostic_result_versions_and_ai_access_revocation(session, ctx, monke
         interpretation="Synthetic review", clinical_assessment="Synthetic assessment",
     )
     assert review.id is not None
+    patient_view = diagnostic_ai.patient_visible_assessments(session, ctx["patient_user"])
+    assert [(item.id, row.id) for item, row in patient_view] == [(review.id, result.id)]
+    model.version = "later-registry-version"
+    assert diagnostic_ai.doctor_analysis_history(session, ctx["doctor_user"])[0][0].input_metadata["model_version"] == "synthetic-test-model"
     assert session.query(AIPrediction).filter_by(analysis_id=analysis.id).count() == 1
     diagnostics.revoke_result_access(session, ctx["patient_user"], grant.id)
     assert diagnostic_ai.doctor_analysis_history(session, ctx["doctor_user"]) == []
@@ -234,7 +247,11 @@ def test_diabetes_model_input_schema_rejects_missing_or_unsupported_values():
         "blood_glucose_level": 99, "hypertension": 0, "heart_disease": 0,
         "smoking_history": "non-smoker",
     }
-    with pytest.raises(ValidationError, match="Female and Male"):
+    cleaned = validate_diabetes_features(values)
+    assert cleaned["gender"] == "Other"
+    assert cleaned["smoking_history"] == "never"
+    values["gender"] = "Unknown"
+    with pytest.raises(ValidationError, match="Female, Male, or Other"):
         validate_diabetes_features(values)
 
 
@@ -270,6 +287,39 @@ def test_restricted_record_access_is_scoped_purpose_limited_and_revocable(sessio
     assert clinical_svc.reports_for_appointment(session, ctx["doctor_user"], encounter.id) == []
 
 
+def test_restricted_record_purpose_is_enforced(session, ctx):
+    _relationship(session, ctx)
+    encounter = _encounter(session, ctx)
+    report = clinical_svc.save_report_draft(session, ctx["doctor_user"], encounter.id,
+        {"presenting_complaints":"x", "assessment":"x", "treatment_follow_up_plan":"x"})
+    sensitivity_svc.set_sensitivity(session, ctx["patient_user"], "clinical_report", report.id, "restricted")
+    sensitivity_svc.grant_restricted_record_access(session, ctx["patient_user"], ctx["doctor"].id,
+        "clinical_report", report.id, "other", "24 hours")
+    assert clinical_svc.reports_for_appointment(session, ctx["doctor_user"], encounter.id) == []
+    sensitivity_svc.grant_restricted_record_access(session, ctx["patient_user"], ctx["doctor"].id,
+        "clinical_report", report.id, "follow_up", "24 hours")
+    assert clinical_svc.reports_for_appointment(session, ctx["doctor_user"], encounter.id) == [report]
+
+
+def test_patient_sees_only_effective_replacement_prescription(session, ctx):
+    from hms.models import Prescription
+
+    encounter = _encounter(session, ctx, status="completed")
+    original = Prescription(patient_id=ctx["patient"].id, doctor_id=ctx["doctor"].id,
+        appointment_id=encounter.id, status="finalized", latest_version=1,
+        finalized_at=datetime.utcnow())
+    session.add(original)
+    session.flush()
+    replacement = Prescription(patient_id=ctx["patient"].id, doctor_id=ctx["doctor"].id,
+        appointment_id=encounter.id, amendment_of_id=original.id, status="finalized",
+        latest_version=1, finalized_at=datetime.utcnow())
+    session.add(replacement)
+    session.flush()
+    _reports, active_orders = clinical_svc.patient_finalized_documents(
+        session, ctx["patient_user"], ctx["patient"].id)
+    assert active_orders == [replacement]
+
+
 def test_scribe_requires_consent_stops_before_review_and_never_auto_approves(session, ctx):
     encounter = _encounter(session, ctx)
     with pytest.raises(PermissionDenied, match="consent"):
@@ -285,3 +335,11 @@ def test_scribe_requires_consent_stops_before_review_and_never_auto_approves(ses
     scribe_svc.approve_mock_items(session, ctx["doctor_user"], row.id, ["symptoms"])
     assert row.approved_items == {"symptoms": "synthetic cough"}
     assert consent.consented and row.transcript == transcript
+
+
+def test_latest_scribe_denial_overrides_older_consent(session, ctx):
+    encounter = _encounter(session, ctx)
+    scribe_svc.record_consent(session, ctx["doctor_user"], encounter.id, True)
+    scribe_svc.record_consent(session, ctx["doctor_user"], encounter.id, False)
+    with pytest.raises(PermissionDenied, match="consent"):
+        scribe_svc.start_mock_session(session, ctx["doctor_user"], encounter.id)

@@ -1,0 +1,14 @@
+{
+  "model": "HistGradientBoosting",
+  "threshold_from_training_OOF_only": 0.05567633975101622,
+  "test_true_positives": 1629,
+  "test_false_negatives": 71,
+  "test_false_positives": 2370,
+  "test_true_negatives": 15930,
+  "test_sensitivity_recall": 0.9582352941176471,
+  "test_specificity": 0.8704918032786885,
+  "test_precision_positive": 0.40735183795948987,
+  "test_f1_positive": 0.5716792419722758,
+  "test_accuracy": 0.87795,
+  "test_false_negatives_at_original_threshold_0_5": 525
+}

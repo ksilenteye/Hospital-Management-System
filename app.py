@@ -57,9 +57,19 @@ def main() -> None:
                 st.error("Unknown role.")
         except PermissionDenied as exc:
             st.error(str(exc))
-    finally:
+    except BaseException as exc:
+        # Streamlit uses a control-flow exception for a successful rerun. Commit
+        # that user action, but roll back writes if rendering failed otherwise.
+        if exc.__class__.__name__ == "RerunException":
+            session.commit()
+            acknowledge_local_commit()
+        else:
+            session.rollback()
+        raise
+    else:
         session.commit()
         acknowledge_local_commit()
+    finally:
         session.close()
 
 

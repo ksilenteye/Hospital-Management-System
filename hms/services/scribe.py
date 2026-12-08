@@ -68,10 +68,9 @@ def start_mock_session(session: Session, user: User, appointment_id: int) -> Cli
     if not appointment or appointment.doctor_id != doctor.id or appointment.status != "in_progress":
         raise PermissionDenied("Only the doctor currently conducting this encounter can start the scribe.")
     consent = session.scalar(select(ScribeConsent).where(
-        ScribeConsent.appointment_id == appointment.id, ScribeConsent.consented.is_(True),
-        ScribeConsent.revoked_at.is_(None),
-    ).order_by(ScribeConsent.consented_at.desc()))
-    if not consent:
+        ScribeConsent.appointment_id == appointment.id,
+    ).order_by(ScribeConsent.consented_at.desc(), ScribeConsent.id.desc()))
+    if not consent or not consent.consented or consent.revoked_at is not None:
         raise PermissionDenied("Recorded patient consent is required before starting.")
     if session.scalar(select(ClinicalScribeSession.id).where(
         ClinicalScribeSession.appointment_id == appointment.id, ClinicalScribeSession.state == "recording")):

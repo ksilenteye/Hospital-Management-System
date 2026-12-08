@@ -15,7 +15,7 @@ from hms.services.accounts import (
     doctor_invitation_details, flag_possible_duplicate, issue_password_reset, reset_password,
     resolve_duplicate_review, review_patient_identity,
 )
-from hms.services.auth import authenticate
+from hms.services.auth import authenticate, require_roles
 from hms.security import verify_password
 
 
@@ -111,3 +111,23 @@ def test_patient_identity_review_and_duplicate_review_are_audited(session, ctx):
     assert review.status == "dismissed_different"
     with pytest.raises(ValidationError):
         resolve_duplicate_review(session, admin, review.id, True, "second resolution")
+
+
+def test_inactive_account_cannot_use_role_services_but_pending_doctor_can_sign_in(session, ctx):
+    from hms.models import Role
+
+    doctor_user = ctx["doctor_user"]
+    doctor_user.account_status = AccountStatus.PENDING
+    assert authenticate(session, doctor_user.email, "DoctorPass123!").id == doctor_user.id
+    with pytest.raises(PermissionDenied, match="not active"):
+        require_roles(doctor_user, Role.DOCTOR)
+
+
+def test_local_token_display_is_disabled_outside_dev_and_test(monkeypatch):
+    from hms.config import load_settings
+
+    monkeypatch.setenv("HMS_LOCAL_TOKEN_DISPLAY", "true")
+    monkeypatch.setenv("HMS_ENVIRONMENT", "production")
+    assert not load_settings().local_token_display
+    monkeypatch.setenv("HMS_ENVIRONMENT", "development")
+    assert load_settings().local_token_display

@@ -10,7 +10,7 @@ from hms.audit import log_audit
 from hms.errors import PermissionDenied, ValidationError
 from hms.models import (
     AccountStatus, AccessHistory, Admission, AdmissionHistory, ApprovalStatus, Bed, ClinicalEntryAccessGrant, DiagnosticBooking,
-    DiagnosticReferral, DiagnosticResult, DiagnosticService, DiagnosticSlot, Doctor,
+    DiagnosticReferral, DiagnosticResult, DiagnosticResultAccessGrant, DiagnosticService, DiagnosticSlot, Doctor,
     DiagnosticResultVersion,
     DoctorLeave, DoctorPatientAccess, DoctorWorkplace, FacilityRoom, HealthcareFacility, WardRoundVisit, Appointment,
     NurseAssignment, ObservationAccessGrant, Patient, PrivacyRequest, ReportAccessGrant,
@@ -362,67 +362,44 @@ def book_diagnostic(session: Session, user: User, slot_id: int, referral_id: int
     patient = require_patient(session, user)
     slot = session.get(DiagnosticSlot, slot_id)
     service = session.get(DiagnosticService, slot.service_id) if slot else None
-    if not slot or not slot.active or not service or not service.active:
+    if not slot or not slot.active or not service or not service.active or slot.starts_at <= datetime.utcnow():
         raise ValidationError("Choose an available diagnostic slot.")
+    existing_booking = session.scalar(select(DiagnosticBooking.id).where(
+        DiagnosticBooking.patient_id == patient.id,
+        DiagnosticBooking.slot_id == slot.id,
+        DiagnosticBooking.status.notin_(("cancelled", "completed", "result_uploaded")),
+    ))
+    if existing_booking:
+        raise ValidationError("You already have a booking for this diagnostic slot.")
     referral = session.get(DiagnosticReferral, referral_id) if referral_id else None
     if service.requires_referral and (not referral or referral.patient_id != patient.id or referral.service_id != service.id or referral.status != "active"):
         raise ValidationError("A valid doctor referral is required for this service.")
     try:
-        result = session.execute(update(DiagnosticSlot).where(
-            DiagnosticSlot.id == slot.id, DiagnosticSlot.active.is_(True),
-            DiagnosticSlot.reserved_count < DiagnosticSlot.capacity,
-        ).values(reserved_count=DiagnosticSlot.reserved_count + 1))
-        if result.rowcount != 1:
-            raise ValidationError("That diagnostic slot is full; choose another time.")
-        row = DiagnosticBooking(patient_id=patient.id, service_id=service.id, slot_id=slot.id,
-                                referral_id=referral.id if referral else None,
-                                referred_by_doctor_id=referral.doctor_id if referral else None,
-                                starts_at=slot.starts_at)
-        session.add(row)
-        session.flush()
+        with session.begin_nested():
+            result = session.execute(update(DiagnosticSlot).where(
+                DiagnosticSlot.id == slot.id, DiagnosticSlot.active.is_(True),
+                DiagnosticSlot.reserved_count < DiagnosticSlot.capacity,
+            ).values(reserved_count=DiagnosticSlot.reserved_count + 1))
+            if result.rowcount != 1:
+                raise ValidationError("That diagnostic slot is full; choose another time.")
+            row = DiagnosticBooking(patient_id=patient.id, service_id=service.id, slot_id=slot.id,
+                                    referral_id=referral.id if referral else None,
+                                    referred_by_doctor_id=referral.doctor_id if referral else None,
+                                    starts_at=slot.starts_at)
+            session.add(row)
+            session.flush()
     except IntegrityError as exc:
         raise ValidationError("That diagnostic slot could not be booked.") from exc
     return row
 
 
 def submit_diagnostic_result(session: Session, admin: User, booking_id: int, result_text: str) -> DiagnosticResult:
-    require_admin(admin)
-    booking = session.get(DiagnosticBooking, booking_id)
-    if not booking or booking.status not in {"checked_in", "in_progress", "completed", "result_uploaded"} or not result_text.strip():
-        raise ValidationError("Check in or start the booking and enter result text.")
-    result = session.scalar(select(DiagnosticResult).where(DiagnosticResult.booking_id == booking_id))
-    correction = result is not None
-    if result is None:
-        result = DiagnosticResult(booking_id=booking_id, entered_by_user_id=admin.id)
-        session.add(result)
-    result.entered_by_user_id = admin.id
-    result.result_text = result_text.strip()
-    result.result_type = "text"
-    result.test_date = datetime.utcnow().date()
-    result.image_path = None
-    result.readings = None
-    result.uploaded_at = datetime.utcnow()
-    result.status = "pending_verification"
-    result.verified_by_user_id = None
-    result.verified_at = None
-    result.released_at = None
-    booking.status = "result_uploaded"
-    booking.completed_at = booking.completed_at or datetime.utcnow()
-    session.flush()
-    version = session.scalar(select(DiagnosticResultVersion).where(
-        DiagnosticResultVersion.result_id == result.id
-    ).order_by(DiagnosticResultVersion.version_number.desc()))
-    session.add(DiagnosticResultVersion(
-        result_id=result.id, version_number=(version.version_number + 1 if version else 1),
-        result_text=result.result_text, result_type=result.result_type, test_date=result.test_date,
-        image_path=result.image_path, readings=result.readings, edited_by_user_id=admin.id,
-        edit_note="Corrected result" if correction else "Initial result upload",
-    ))
-    log_audit(session, action="diagnostic.result_corrected" if correction else "diagnostic.result_uploaded",
-              actor_user_id=admin.id, entity_type="diagnostic_result", entity_id=result.id,
-              details={"booking_id": booking_id, "result_type": result.result_type})
-    session.flush()
-    return result
+    # Compatibility wrapper for older callers; keep one canonical result writer.
+    from hms.config import load_settings
+    from hms.services.diagnostics import save_result
+    return save_result(session, load_settings(), admin, booking_id,
+                       test_date=datetime.utcnow().date(), result_text=result_text,
+                       edit_note="Corrected result")
 
 
 def verify_diagnostic_result(session: Session, user: User, result_id: int) -> DiagnosticResult:
@@ -494,6 +471,11 @@ def review_privacy_request(session: Session, admin: User, request_id: int, appro
                     model.patient_id == row.patient_id, model.doctor_id == row.target_doctor_id,
                     model.active.is_(True))):
                     grant.active, grant.revoked_at = False, datetime.utcnow()
+            for grant in session.scalars(select(DiagnosticResultAccessGrant).where(
+                DiagnosticResultAccessGrant.patient_id == row.patient_id,
+                DiagnosticResultAccessGrant.doctor_id == row.target_doctor_id,
+                DiagnosticResultAccessGrant.revoked_at.is_(None))):
+                grant.revoked_at = datetime.utcnow()
             for grant in session.scalars(select(RestrictedRecordAccess).where(
                 RestrictedRecordAccess.patient_id == row.patient_id,
                 RestrictedRecordAccess.doctor_id == row.target_doctor_id,
@@ -509,6 +491,11 @@ def review_privacy_request(session: Session, admin: User, request_id: int, appro
             for grant in session.scalars(select(model).where(
                 model.patient_id == row.patient_id, doctor_filter, model.active.is_(True))):
                 grant.active, grant.revoked_at = False, datetime.utcnow()
+        doctor_filter = (DiagnosticResultAccessGrant.doctor_id == row.target_doctor_id) if row.target_doctor_id else True
+        for grant in session.scalars(select(DiagnosticResultAccessGrant).where(
+            DiagnosticResultAccessGrant.patient_id == row.patient_id, doctor_filter,
+            DiagnosticResultAccessGrant.revoked_at.is_(None))):
+            grant.revoked_at = datetime.utcnow()
         doctor_filter = (RestrictedRecordAccess.doctor_id == row.target_doctor_id) if row.target_doctor_id else True
         for grant in session.scalars(select(RestrictedRecordAccess).where(
             RestrictedRecordAccess.patient_id == row.patient_id, doctor_filter,

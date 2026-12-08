@@ -43,8 +43,8 @@ def require_user(session: Session, user_id: int | None) -> User:
 def require_roles(user: User, *roles: Role) -> User:
     if user.role not in roles:
         raise PermissionDenied("You do not have permission for this action.")
-    if user.account_status == AccountStatus.SUSPENDED:
-        raise PermissionDenied("Account is suspended.")
+    if user.account_status != AccountStatus.ACTIVE:
+        raise PermissionDenied("Account is not active.")
     return user
 
 

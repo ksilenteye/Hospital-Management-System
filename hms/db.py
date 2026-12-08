@@ -78,31 +78,46 @@ def seed_reference_data(session: Session) -> None:
                 )
             )
     model_rows = [
-        ("brain_tumor_vgg16", "Brain Tumor Detection", "not-exported", "VGG16 candidate (notebook unavailable)",
-         "image", ["imaging"], [], "unverified", "models/brain_tumor_vgg16.keras",
-         "Brain tumor notebook and trained artifact were not present in Models_CodeFile."),
-        ("lung_mobilenet", "Lung Disease Detection", "not-exported", "MobileNet",
-         "image", ["imaging"], ["Normal", "Lung Opacity", "Viral Pneumonia"],
-         "mobilenet-enhance-v1:256-rgb-rescale1/255", "models/lung_mobilenet.keras",
-         "Notebook has three labels and custom sharpening/green-blue channel enhancement; no trained artifact was supplied."),
-        ("lung_densenet201", "DenseNet201 Lung Disease (experimental)", "not-exported", "DenseNet201",
-         "image", ["imaging"], [], "densenet-rescale-v1:224-rgb-rescale1/255",
-         "models/lung_densenet201.keras",
-         "Notebook reports five directory classes but does not expose their names in supplied outputs; only one test batch was evaluated."),
-        ("diabetes_random_forest", "Diabetes Prediction", "not-exported", "RandomForestClassifier pipeline",
+        ("diabetes_random_forest", "Diabetes Prediction (legacy placeholder)", "not-exported", "RandomForestClassifier pipeline",
          "tabular", ["laboratory"], ["0", "1"],
          "diabetes-notebook-pipeline-v1:scaled-numeric-onehot-gender-smoking-resampled",
          "models/diabetes_random_forest.joblib",
-         "Notebook did not export the fitted GridSearchCV pipeline; required exact columns are age, bmi, HbA1c_level, blood_glucose_level, hypertension, heart_disease, gender, smoking_history."),
+         "Legacy Mark3 registry compatibility entry. No trained artifact was supplied; keep inactive."),
+        ("brain_tumor_effnetb0", "Brain MRI Tumor Classifier (experimental)", "not-verified", "EfficientNetB0",
+         "image", ["imaging"], ["glioma_tumor", "no_tumor", "meningioma_tumor", "pituitary_tumor"],
+         "opencv-bgr-150x150-raw255-v1", "ML-model/brain/braintumor.keras",
+         "Notebook split the combined original training and testing folders after combining them. Its held-out evaluation is therefore not independent; experimental demonstration only."),
+        ("lung_resnet50", "Lung X-ray ResNet50", "not-verified", "torchvision ResNet50, 5-class comparison checkpoint",
+         "image", ["imaging"], ["Bacterial Pneumonia", "Corona Virus Disease", "Normal", "Tuberculosis", "Viral Pneumonia"],
+         "rgb-320-dataset-mean-std-v1", "ML-model/Lung/resnet50_best.pt",
+         "Trained checkpoint from the comparison notebook. Dataset-level exact-duplicate audit only; transformed duplicates and patient overlap are not excluded."),
+        ("lung_efficientnetv2_l", "Lung X-ray EfficientNetV2-L", "not-verified", "timm tf_efficientnetv2_l.in21k_ft_in1k, stock 5-class head",
+         "image", ["imaging"], ["Bacterial Pneumonia", "Corona Virus Disease", "Normal", "Tuberculosis", "Viral Pneumonia"],
+         "rgb-320-dataset-mean-std-v1", "ML-model/Lung/efficientnetv2_l_best.pt",
+         "Trained checkpoint from the comparison notebook. Dataset-level exact-duplicate audit only; transformed duplicates and patient overlap are not excluded."),
+        ("diabetes_hist_gradient_boosting_default", "Diabetes Classifier (default 0.50 threshold)", "not-verified", "HistGradientBoosting pipeline",
+         "tabular", ["laboratory"], ["0", "1"],
+         "diabetes-100k-preprocess-v1:threshold-0.50", "ML-model/diabitic/default_threshold_all_features.joblib",
+         "Model reproduces labels in the supplied public dataset; HbA1c and glucose may be label-proximal. Research only."),
+        ("diabetes_f2_optimized", "Diabetes Classifier (F2 threshold 0.157136)", "not-verified", "HistGradientBoosting pipeline",
+         "tabular", ["laboratory"], ["0", "1"],
+         "diabetes-100k-preprocess-v1:threshold-0.157136", "ML-model/diabitic/f2_optimized_all_features.joblib",
+         "F2 operating point trades precision for recall; reported held-out metrics are exploratory. Research only."),
     ]
     for key, name, version, architecture, input_type, service_types, labels, preprocessing, artifact, note in model_rows:
-        if session.scalar(select(AIModelRegistry.id).where(AIModelRegistry.model_key == key)) is None:
+        existing = session.scalar(select(AIModelRegistry).where(AIModelRegistry.model_key == key))
+        if existing is None:
             session.add(AIModelRegistry(
                 model_key=key, name=name, version=version, architecture=architecture,
                 input_type=input_type, supported_service_types=service_types,
                 class_labels=labels, preprocessing_version=preprocessing,
                 artifact_path=artifact, active=False, availability_note=note,
             ))
+        elif not existing.active:
+            existing.name=name; existing.version=version; existing.architecture=architecture
+            existing.input_type=input_type; existing.supported_service_types=service_types
+            existing.class_labels=labels; existing.preprocessing_version=preprocessing
+            existing.artifact_path=artifact; existing.availability_note=note
 
 
 def _migrate_additive_columns(engine: Engine) -> None:
@@ -167,19 +182,21 @@ def _migrate_additive_columns(engine: Engine) -> None:
     ]
     with engine.connect() as conn:
         for table, col, col_def in columns_to_ensure:
-            try:
-                res = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
-                existing_cols = {row[1] for row in res}
-                if existing_cols and col not in existing_cols:
+            res = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            existing_cols = {row[1] for row in res}
+            if not existing_cols:
+                raise RuntimeError(f"Schema upgrade stopped: required table '{table}' is missing.")
+            if col not in existing_cols:
+                try:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}"))
                     conn.commit()
-            except Exception:
-                pass
+                except Exception as exc:
+                    raise RuntimeError(f"Schema upgrade failed adding {table}.{col}.") from exc
         try:
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_open_room_slot ON appointments(room_id, starts_at) WHERE room_id IS NOT NULL AND status NOT IN ('cancelled', 'no_show')"))
             conn.commit()
-        except Exception:
-            pass
+        except Exception as exc:
+            raise RuntimeError("Schema upgrade failed creating the active-room conflict index.") from exc
 
 
 def _migrate_diagnostic_grant_expiry(engine: Engine) -> None:
@@ -256,8 +273,11 @@ def init_db(engine: Engine | None = None) -> Engine:
         current = session.scalar(select(SchemaVersion).order_by(SchemaVersion.id.desc()))
         if current is None:
             session.add(SchemaVersion(version=CURRENT_SCHEMA_VERSION))
+        elif current.version > CURRENT_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Database schema version {current.version} is newer than this application supports ({CURRENT_SCHEMA_VERSION})."
+            )
         elif current.version < CURRENT_SCHEMA_VERSION:
-            # Placeholder for future additive migrations; create_all already added new tables.
             session.add(SchemaVersion(version=CURRENT_SCHEMA_VERSION))
         seed_reference_data(session)
         session.commit()

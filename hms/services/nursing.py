@@ -190,6 +190,12 @@ def create_task(session: Session, actor: User, nurse_user_id: int, patient_id: i
         ))
         if relationship is None:
             raise PermissionDenied("You can create tasks only for a patient in your active care relationship.")
+        if session.scalar(select(DoctorNurseAssignment.id).where(
+            DoctorNurseAssignment.doctor_id == doctor.id,
+            DoctorNurseAssignment.nurse_user_id == nurse_user_id,
+            DoctorNurseAssignment.active.is_(True),
+        )) is None:
+            raise PermissionDenied("The nurse must be actively assigned to your doctor queue.")
     elif ordering_doctor_id is not None:
         from hms.models import Doctor
         doctor = session.get(Doctor, ordering_doctor_id)
@@ -200,6 +206,12 @@ def create_task(session: Session, actor: User, nurse_user_id: int, patient_id: i
         ))
         if doctor is None or doctor.approval_status.value != "approved" or relationship is None:
             raise PermissionDenied("Select an approved doctor with an active care relationship to this patient.")
+        if session.scalar(select(DoctorNurseAssignment.id).where(
+            DoctorNurseAssignment.doctor_id == ordering_doctor_id,
+            DoctorNurseAssignment.nurse_user_id == nurse_user_id,
+            DoctorNurseAssignment.active.is_(True),
+        )) is None:
+            raise PermissionDenied("Assign the nurse to the ordering doctor's queue before creating this task.")
     task = NursingTask(patient_id=patient_id, nurse_user_id=nurse_user_id, created_by_user_id=actor.id,
                        title=title, instructions=instructions.strip() or None, priority=priority,
                        due_at=due_at, category=category, task_type_id=task_type.id if task_type else None,
@@ -223,10 +235,17 @@ def update_task(session: Session, nurse: User, task_id: int, status: str, outcom
     if nurse.account_status != AccountStatus.ACTIVE:
         raise PermissionDenied("Nurse account is not active.")
     task = session.get(NursingTask, task_id)
-    allowed = {"accepted", "in_progress", "completed", "delayed", "cancelled"}
     if task is None or task.nurse_user_id != nurse.id:
         raise PermissionDenied("Task not found or not assigned to you.")
-    if status not in allowed or status in {"delayed", "cancelled"} and not outcome.strip():
+    transitions = {
+        "pending": {"accepted", "in_progress", "completed", "delayed", "cancelled"},
+        "accepted": {"in_progress", "completed", "delayed", "cancelled"},
+        "in_progress": {"completed", "delayed", "cancelled"},
+        "delayed": {"accepted", "in_progress", "completed", "cancelled"},
+        "completed": set(),
+        "cancelled": set(),
+    }
+    if status not in transitions.get(task.status, set()) or status in {"delayed", "cancelled"} and not outcome.strip():
         raise ValidationError("Choose a valid status and give a reason for delays or cancellation.")
     task.status, task.outcome, task.updated_at = status, outcome.strip() or None, datetime.utcnow()
     log_audit(session, action="nursing.task_updated", actor_user_id=nurse.id, entity_type="nursing_task", entity_id=task.id)

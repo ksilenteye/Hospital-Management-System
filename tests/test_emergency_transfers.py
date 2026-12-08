@@ -50,6 +50,8 @@ def test_emergency_requires_admin_and_enforces_expiry(ctx):
     )
     assert req.status == RequestStatus.PENDING
     assert not can_view_patient_profile(session, ctx["doctor_user"], ctx["patient"].id)
+    with pytest.raises(ValidationError, match="1 to 24 hours"):
+        review_emergency_request(session, ctx["admin"], req.id, approve=True, hours=25)
     review_emergency_request(session, ctx["admin"], req.id, approve=True, hours=1)
     assert can_view_patient_profile(session, ctx["doctor_user"], ctx["patient"].id)
     from hms.models import EmergencyAccessGrant
